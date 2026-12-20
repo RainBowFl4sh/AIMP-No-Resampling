@@ -1054,9 +1054,8 @@ static void NewOnThePage() {
         for (auto& i : *rate.items) items.push_back(U8(i));
         CHECK(items.size() == 5 && items[1] == "384 kHz" && items[2] == "192 kHz" && items[3] == "96 kHz" && items[4] == "48 kHz");
         CHECK(rate.ints->count(AIMPUI_COMBOBOX_PROPID_ITEMINDEX) && rate.ints->at(AIMPUI_COMBOBOX_PROPID_ITEMINDEX) == 0);
-#ifndef _WIN32
-        CHECK(rate.ints->count(AIMPUI_CONTROL_PROPID_ENABLED) && rate.ints->at(AIMPUI_CONTROL_PROPID_ENABLED) == 0);  // no effect on Linux
-#endif
+        // 2.9: also on Linux (AIMP's own rate follows the track there too)
+        CHECK(!rate.ints->count(AIMPUI_CONTROL_PROPID_ENABLED) || rate.ints->at(AIMPUI_CONTROL_PROPID_ENABLED) != 0);
     }
     auto lossy = FindControl("Check", "Do not switch for lossy formats (MP3, AAC, Ogg Vorbis, Opus \xE2\x80\xA6)");
     CHECK(lossy.self && (!lossy.ints->count(AIMPUI_CHECKBOX_PROPID_STATE) || lossy.ints->at(AIMPUI_CHECKBOX_PROPID_STATE) == 0));
@@ -1136,11 +1135,7 @@ static void NewOnThePage() {
 // Advanced tab: language list (switches the page at once, every language fits the layout and has all
 // texts translated), automatic language from AIMP, export and import of the settings file
 static void LanguageAndSettingsFile(const std::string& dir) {
-#ifdef _WIN32
-    const int advanced = 4;  // General, Output, ASIO / Exclusive, Voicemeeter, Advanced, About
-#else
-    const int advanced = 3;
-#endif
+    const int advanced = 4;  // General, Output, ASIO / Exclusive (Linux: AIMP rate), Voicemeeter, Advanced, About
     CHECK(TabCaption(advanced) == "Advanced");
     auto lang = FindControl("Combo", "Deutsch");
     CHECK(lang.self != nullptr);
@@ -2548,7 +2543,7 @@ int main(int argc, char** argv) {
     StartTrack(core, 96000);
     CHECK(WaitUntil([&] { return ReadFile(dir + "/PreventResampling.log").find("AIMP rate: 48 kHz") != std::string::npos; }));
     CHECK(WaitUntil([&] { return ReadFile(pwLog).find("clock.force-rate 48000") != std::string::npos; }));
-    CHECK(ReadFile(dir + "/PreventResampling.log").find("PipeWire follows AIMP") != std::string::npos);
+    CHECK(ReadFile(dir + "/PreventResampling.log").find("AIMP's rate cannot be changed in this AIMP") != std::string::npos);
     // 6) same rate again -> nothing to do
     StartTrack(core, 96000);
     WaitUntil([] { return false; }, 400);

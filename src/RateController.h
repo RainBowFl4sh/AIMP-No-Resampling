@@ -15,6 +15,7 @@
 #include "win/Wasapi.h"
 #else
 #include "linux/PipeWire.h"
+#include "linux/Sound.h"
 #endif
 
 namespace ar {
@@ -53,6 +54,7 @@ inline const TChar* ModeName(OutputMode m) {
         case OutputMode::PipeWire: return AR_T("PipeWire");
         case OutputMode::Direct: return AR_T("ALSA direct");
         case OutputMode::DirectSound: return AR_T("DirectSound");
+        case OutputMode::PulseAudio: return AR_T("PulseAudio");
     }
     return AR_T("?");
 }
@@ -66,8 +68,7 @@ inline OutputMode ResolveMode(OutputMode setting, const tstring& aimpOutput) {
     if (ContainsI(aimpOutput, AR_T("directsound"))) return OutputMode::DirectSound;
     return OutputMode::Shared;
 #else
-    (void)aimpOutput;
-    return lnx::PipeWire::Available() ? OutputMode::PipeWire : OutputMode::Direct;
+    return lnx::DetectMode(aimpOutput);
 #endif
 }
 
@@ -576,43 +577,137 @@ public:
     void ResyncVoicemeeter() {}
 
     // ---------------------------------------------------------------- Linux
+    // AIMP for Linux plays through ALSA (BASS) and resamples every track to its own rate (AIMPSoundOut\DeviceFreq),
+    // which the plugin changes on the fly (Engine, linux/LiveRate.h). Behind AIMP:
+    //   PipeWire   - AIMP's ALSA device "default"/"pipewire" goes into PipeWire: the graph is forced to the same rate
+    //                (clock.force-rate), so PipeWire does not resample either - if the device offers that rate
+    //   ALSA direct - AIMP opens the sound card itself (hw:...): AIMP's rate is what the card plays
+    //   PulseAudio - PulseAudio without PipeWire: it only follows AIMP's rate with avoid-resampling = yes
+    // Rates for a track: its own, its multiples, then lower rates of the same family (192 -> 96 -> 48 kHz)
+    std::vector<uint32_t> Family(uint32_t hz) const {
+        std::vector<uint32_t> c = Candidates(hz);
+        uint32_t base = (hz % 44100 == 0) ? 44100 : (hz % 48000 == 0) ? 48000 : 0;
+        if (base)
+            for (uint32_t r = hz / 2; r >= base && r % base == 0; r /= 2) c.push_back(r);
+        return c;
+    }
+
+    std::vector<uint32_t> cardRates_;  // ALSA direct: what the USB device offers (empty = not known)
+    bool pulseHintLogged_ = false;
+
     Decision Prepare(const TrackInfo& t) {
         Decision d;
         d.mode = Resolve(t.aimpOutput);
         d.rate = t.rate;
+        d.aimpName = t.aimpOutput;
         d.endName = t.aimpOutput;
+        cardRates_.clear();
         if (d.mode == OutputMode::PipeWire) {
             d.chain = "PipeWire (clock.force-rate)";
+            lnx::PwState st = lnx::PwState::Read();
+            if (!st.sink.empty()) d.endName = st.sink;
+            if (!st.via.empty()) {  // 2.9: Pulsemeeter / virtual devices: the rate is chosen for the device behind them
+                std::string via;
+                for (auto& h : st.via) via += (via.empty() ? "" : " -> ") + std::string(h.pulsemeeter ? "Pulsemeeter " : "") + h.desc;
+                d.chain += " via " + via + " -> " + (st.sink.empty() ? std::string("?") : st.sink);
+                if (st.moreOutputs > 0) d.chain += " (+" + std::to_string(st.moreOutputs) + ")";
+            }
+            if (st.ok && !st.Offers(t.rate)) {  // e.g. 192 kHz on a 96 kHz device: PipeWire would resample to it
+                for (uint32_t r : Family(t.rate))
+                    if (st.Offers(r)) {
+                        d.rate = r;
+                        break;
+                    }
+                if (d.rate != t.rate)
+                    d.info = "  " + (st.sink.empty() ? std::string("the output device") : st.sink) + " does not offer " + Khz(t.rate) +
+                             " - " + Khz(d.rate) + " instead";
+            }
+            if (!lnx::PipeWire::Available()) {
+                d.info = "pw-metadata not found - PipeWire's rate cannot be set (package pipewire-bin / pipewire-utils)";
+                d.currentRate = 0;
+                d.apply = false;
+                return d;
+            }
             // what PipeWire really runs at: it may have been changed or restarted meanwhile (e.g. while the plugin
             // was switched off); the rate set last if it cannot be read
             uint32_t now = 0;
             d.currentRate = lnx::PipeWire::ReadForced(now) ? now : pw_.Forced();
-            d.apply = d.currentRate != t.rate;
+            d.apply = d.currentRate != d.rate;
             d.stopPlayback = false;  // PipeWire switches the graph while playing
+            return d;
+        }
+        // ALSA direct / PulseAudio: nothing to set behind AIMP, only a rate PipeWire was forced to earlier goes back
+        d.apply = pw_.Forced() != 0;
+        d.stopPlayback = false;
+        if (d.mode == OutputMode::Direct) {
+            d.chain = "ALSA direct";
+            tstring dev = lnx::AlsaDeviceOf(t.aimpOutput);
+            int card = lnx::CardIndex(dev);
+            if (card >= 0) {
+                tstring name = lnx::CardName(card);
+                if (!name.empty()) d.endName = name;
+                cardRates_ = lnx::UsbRates(card);
+            }
+            if (!cardRates_.empty() && std::find(cardRates_.begin(), cardRates_.end(), t.rate) == cardRates_.end()) {
+                for (uint32_t r : Family(t.rate))
+                    if (std::find(cardRates_.begin(), cardRates_.end(), r) != cardRates_.end()) {
+                        d.rate = r;
+                        break;
+                    }
+                if (d.rate != t.rate) d.info = "  " + d.endName + " does not offer " + Khz(t.rate) + " - " + Khz(d.rate) + " instead";
+            }
+            d.currentRate = 0;
+            for (auto& p : lnx::OpenPcms())
+                if (p.ownerPid == (int)getpid() && p.rate) d.currentRate = p.rate;
         } else {
-            d.currentRate = t.rate;
-            d.info = "ALSA direct: AIMP opens the device itself";
+            d.chain = "PulseAudio";
+            lnx::Pulse p = lnx::Pulse::Read();
+            if (!p.defaultSink.empty()) d.endName = p.defaultSink;
+            d.currentRate = p.defaultRate;
+            if (!p.avoidResampling && !pulseHintLogged_) {
+                pulseHintLogged_ = true;
+                d.info = "  PulseAudio resamples everything to " + (p.defaultRate ? Khz(p.defaultRate) : std::string("its own rate")) +
+                         " - with avoid-resampling = yes in /etc/pulse/daemon.conf it follows AIMP's rate";
+            }
         }
         return d;
     }
 
+    // The rates AIMP itself should play with, best first. PipeWire: exactly the graph rate (d.rate).
+    std::vector<uint32_t> LiveRates(const Decision& d, uint32_t hz) const {
+        if (!d.rate) return {};
+        if (d.mode == OutputMode::PipeWire) return {d.rate};
+        std::vector<uint32_t> c{d.rate};
+        for (uint32_t r : Family(hz))
+            if (r != d.rate && (cardRates_.empty() || std::find(cardRates_.begin(), cardRates_.end(), r) != cardRates_.end()))
+                c.push_back(r);
+        return c;
+    }
+
     uint32_t Apply(const Decision& d, bool settle = true) {
-        (void)settle;
-        if (d.mode != OutputMode::PipeWire) return d.rate;
+        last = Times();
+        if (d.mode != OutputMode::PipeWire) {
+            if (pw_.Forced()) {
+                pw_.Release();
+                Log("PipeWire: clock.force-rate released (AIMP does not play into PipeWire now)");
+            }
+            return d.rate;
+        }
         if (!lnx::PipeWire::Available()) {
             Log("pw-metadata not found (is PipeWire installed?)");
             return 0;
         }
-        last = Times();
         int64_t step = NowMs();
         uint32_t before = pw_.Forced();
         bool ok = pw_.ForceRate(d.rate);
         Log("PipeWire: clock.force-rate " + (before ? Khz(before) : std::string("auto")) + " -> " + Khz(d.rate) +
             (ok ? "  OK" : "  FAILED"));
         last.devices = NowMs() - step;
-        step = NowMs();
-        SleepMs(timing_.settleMs);
-        last.settle = NowMs() - step;
+        if (settle) {
+            step = NowMs();
+            SleepMs(timing_.settleMs);
+            last.settle = NowMs() - step;
+        }
         return ok ? d.rate : 0;
     }
 
@@ -627,8 +722,12 @@ public:
     }
 
     tstring VoicemeeterStatus() { return tstring(); }
-    void SaveSession() {}  // Linux: AIMP is never restarted by the plugin
-    void LoadSession(bool) {}
+    // Legacy restart: PipeWire keeps the rate while AIMP restarts; the new AIMP takes it over (and releases it later)
+    void SaveSession() {}
+    void LoadSession(bool resumed) {
+        uint32_t now = 0;
+        if (resumed && lnx::PipeWire::ReadForced(now) && now) pw_.Adopt(now);
+    }
 #endif
 };
 

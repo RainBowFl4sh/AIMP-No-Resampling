@@ -4,6 +4,7 @@
     PreventResampling/
         PreventResampling.dll        Windows 32-bit
         PreventResampling.txt        package info (name, version, author, description)
+        LICENSE.txt                  MIT license (from LICENSE in the repository)
         x64/
             PreventResampling.dll    Windows 64-bit
             PreventResampling.so     Linux x86_64 (optional)
@@ -74,12 +75,18 @@ def main():
     if args.linux:
         entries.append((args.linux, f"{NAME}/x64/{NAME}.so"))
 
+    # the MIT license goes along (platform independent -> plugin folder), with CRLF for Notepad on Windows
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "..", "LICENSE"), encoding="utf-8") as f:
+        license_text = f.read().replace("\r\n", "\n").replace("\n", "\r\n")
+
     with zipfile.ZipFile(args.out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{NAME}/", b"")
         z.writestr(f"{NAME}/x64/", b"")
         for src, dst in entries:
             z.write(src, dst)
         z.writestr(f"{NAME}/{NAME}.txt", info.encode("utf-8"))
+        z.writestr(f"{NAME}/LICENSE.txt", license_text.encode("utf-8"))
     digest = hashlib.sha256(open(args.out, "rb").read()).hexdigest()
     with open(args.out + ".sha256", "w") as f:
         f.write(f"{digest}  {os.path.basename(args.out)}\n")

@@ -15,12 +15,19 @@ enum class OutputMode : int {
     PipeWire = 4,     // Linux: set the graph rate via clock.force-rate
     Direct = 5,       // Linux: ALSA direct, nothing to do
     DirectSound = 6,  // Windows: DirectSound -> Windows default format + AIMP's own rate
+    PulseAudio = 7,   // Linux: PulseAudio without PipeWire -> AIMP's own rate, PulseAudio's settings decide the rest
 };
 
 // Outputs where AIMP plays with its own fixed rate (AIMPSoundOut\DeviceFreq): AIMP only follows the track
 // if that setting changes (2.8: on the fly, see win/LiveRate.h; legacy: by restarting AIMP)
 inline bool NeedsAimpRestart(OutputMode m) {
+#ifndef _WIN32
+    // AIMP for Linux resamples every track to its own rate, whatever the output (2.9: changed on the fly, see
+    // linux/LiveRate.h)
+    return m == OutputMode::PipeWire || m == OutputMode::Direct || m == OutputMode::PulseAudio;
+#else
     return m == OutputMode::Exclusive || m == OutputMode::Asio || m == OutputMode::DirectSound;
+#endif
 }
 
 struct Config {
@@ -98,7 +105,7 @@ struct Config {
         const tstring s = Section();
         enabled = i.Bool(s, AR_T("Enabled"), enabled);
         int m = (int)i.Int(s, AR_T("Mode"), (int)mode);
-        if (m >= 0 && m <= 6) mode = (OutputMode)m;
+        if (m >= 0 && m <= 7) mode = (OutputMode)m;
         allowMultiples = i.Bool(s, AR_T("AllowMultiples"), allowMultiples);
         restoreOnExit = i.Bool(s, AR_T("RestoreOnExit"), restoreOnExit);
         autoTiming = i.Bool(s, AR_T("AutoTiming"), autoTiming);

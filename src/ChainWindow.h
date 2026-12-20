@@ -307,7 +307,11 @@ inline ChainInput GatherChain(Engine& e) {
     in.aimpOutput = e.AimpOutput();
     bool current = !s.trackFile.empty() && s.trackFile == in.file;  // the statistics belong to this track
     in.exception = current ? s.exception : tstring();
+#ifdef _WIN32
     in.mode = ResolveMode(e.cfg.mode, in.aimpOutput);
+#else
+    in.mode = e.cfg.mode;  // Automatic: detected with the facts below (not on this thread)
+#endif
     in.aimpRate = e.aimpSync.LiveAimpRate();
     if (!in.aimpRate) in.aimpRate = e.aimpSync.AimpRate();
     BitPerfect::Signal sig = BitPerfect::SignalState();
@@ -352,6 +356,44 @@ inline ChainInput GatherChain(Engine& e) {
         }
     }
     if (SUCCEEDED(co)) CoUninitialize();
+#else
+    // 2.9: PipeWire / PulseAudio / the sound card, collected on a thread of its own (linux/Sound.h)
+    lnx::Facts f = lnx::FactsCache::Get().Latest(in.aimpOutput);
+    if (e.cfg.mode == OutputMode::Auto) in.mode = f.mode;
+    if (f.pw.ok) {
+        in.lxKnown = true;
+        in.lxForced = f.pw.forced != 0;
+        in.lxGraph = f.pw.forced ? f.pw.forced : f.pw.sinkRate;
+        in.lxStreamVolume = f.pw.aimpVolume;
+        in.lxStreamMuted = f.pw.aimpMuted;
+        in.lxDevVolume = f.pw.sinkVolume;
+        in.lxDevMuted = f.pw.sinkMuted;
+        in.lxBluetooth = f.pw.api.find("bluez") != std::string::npos;
+        if (!f.pw.sink.empty()) in.endDevice = f.pw.sink;
+        for (auto& h : f.pw.via) {
+            ChainInput::LxHop x;
+            x.name = h.desc;
+            x.volume = h.volume;
+            x.routeVolume = h.routeVolume;
+            x.muted = h.muted;
+            x.pulsemeeter = h.pulsemeeter;
+            in.lxVia.push_back(x);
+        }
+        in.lxMoreOutputs = f.pw.moreOutputs;
+    }
+    in.lxPmInstalled = f.pw.pulsemeeter;
+    if (f.pulseRead) {
+        in.lxPulseKnown = f.pulse.running;
+        in.lxPulseAvoid = f.pulse.avoidResampling;
+        in.lxPulseRate = f.pulse.defaultRate;
+        if (!f.pulse.defaultSink.empty()) in.endDevice = f.pulse.defaultSink;
+    }
+    if (in.mode != OutputMode::PipeWire || f.pw.api == "alsa" || f.pw.api.empty()) in.lxHwRate = f.hw.rate;
+    if (!f.cardName.empty() && (in.mode != OutputMode::PipeWire || in.endDevice.empty())) in.endDevice = f.cardName;
+    if (f.hw.rate) {
+        const tstring& fm = f.hw.format;  // S16_LE, S24_3LE, S32_LE ...
+        if (fm.size() > 3 && fm[0] == 'S' && isdigit((unsigned char)fm[1])) in.endBits = (uint32_t)atoi(fm.c_str() + 1);
+    }
 #endif
     if (in.endDevice.empty() && !in.vm) in.endDevice = s.endDevice;
     return in;

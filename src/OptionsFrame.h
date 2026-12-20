@@ -491,6 +491,12 @@ public:
 #else
         const bool vmInstalled = false;
 #endif
+#ifndef _WIN32
+        Label(g, "Warning: only use this plugin while you are listening to music and nothing else. It changes "
+                 "the sample rate of AIMP and your sound server (PipeWire) with every track. If other "
+                 "applications play sound at the same time (games, videos, calls), disable the plugin and let "
+                 "PipeWire/AIMP resample instead.", 10, y, 455, 82, true);                                  y += 90;
+#else
         Label(g, vmInstalled
                      ? "Warning: only use this plugin while you are listening to music and nothing else. It changes "
                        "the sample rate of your audio devices (and Voicemeeter) with every track. If other "
@@ -500,20 +506,15 @@ public:
                        "the sample rate of your audio devices with every track. If other applications play sound "
                        "at the same time (games, videos, calls), disable the plugin and let Windows/AIMP resample "
                        "instead.", 10, y, 455, 82, true);                                                    y += 90;
+#endif
         cbEnabled_ = Check(g, "Enable Prevent Resampling", 10, y, 455);                                      y += 26;
         cbMultiples_ = Check(g, "Fall back to integer multiples if needed (44.1 → 88.2 kHz)", 10, y, 455); y += 24;
         cbRestore_ = Check(g, "Restore the original sample rates when AIMP closes", 10, y, 455);             y += 30;
         // F2: highest rate (devices with problems at high rates)
         Label(g, "Highest sample rate:", 10, y + 3, 195);
         coMaxRate_ = Combo(g, 210, y, 255);                                                                  y += 28;
-#ifdef _WIN32
         Label(g, "Higher rates are lowered within their family: 192 → 96, 176.4 → 88.2 kHz (AIMP resamples them).",
               10, y, 455, 34);                                                                               y += 40;
-#else
-        Label(g, "AIMP for Linux plays every track at its own rate (Output tab) - this setting has no effect there.",
-              10, y, 455, 34);                                                                               y += 40;
-        Enable(coMaxRate_.Get(), false);
-#endif
         // F3: exceptions - the output stays as it is for these tracks
         cbSkipLossy_ = Check(g, "Do not switch for lossy formats (MP3, AAC, Ogg Vorbis, Opus …)", 10, y, 455); y += 26;
         Label(g, "Do not switch for these folders or playlists:", 10, y, 455);                              y += 20;
@@ -560,9 +561,9 @@ public:
         // F5: the default format's bit depth follows the track as well (off by default)
         cbBits_ = Check(o, "Bit depth follows the track too (16 / 24 / 32 bit, WASAPI shared)", 10, y, 455); y += 28;
 #else
-        Label(o, "AIMP for Linux resamples every track to its own rate (Sound Output -> Parameters). "
-                 "PipeWire is set to that rate ('pw-metadata clock.force-rate'), so nothing is resampled a "
-                 "second time. Following each track needs an AIMP restart - planned for a later version.",
+        Label(o, "PipeWire: the plugin sets PipeWire to the track's rate (clock.force-rate), so it does not "
+                 "resample. ALSA direct: AIMP opens the sound card itself (hw:). PulseAudio only follows with "
+                 "avoid-resampling = yes in daemon.conf. AIMP's own rate: AIMP rate tab.",
               10, y, 455, 66);                                                                               y += 74;
 #endif
         // Bit-perfect mode (every platform): switches off AIMP's own sound processing, restores it when off
@@ -571,12 +572,8 @@ public:
                           28, y, 437, 34);                                                                               y += 36;
         cbBpVolume_ = Check(o, "Set AIMP's volume to 100 %", 28, y, 437);                                     y += 22;
         cbBpGapless_ = Check(o, "No gapless playback (short pause between tracks)", 28, y, 437);              y += 24;
-#ifdef _WIN32
         lbBpStatus_ = Label(o, tstring(), 28, y, 297, 34);
         btBpRestart_ = Button(o, "Restart AIMP now", 335, y + 4, 130);                                       y += 42;
-#else
-        lbBpStatus_ = Label(o, tstring(), 28, y, 437, 34);                                                   y += 42;
-#endif
         // U2: is the way to the device bit-perfect right now, and the audio chain with every step
         if (o) chainPanel_.reset(new ChainPanel(ui_.Get(), form_.Get(), o, 10, y - 6, 455));
 
@@ -605,6 +602,20 @@ public:
         Label(x, "ASIO driver:", 10, y + 3, 195);
         coAsio_ = Combo(x, 210, y, 255);                                                                     y += 30;
         cbAsioForce_ = Check(x, "Set the ASIO driver's rate directly (only if AIMP does not)", 10, y, 455);
+#else
+        // 2.9: the same on Linux - AIMP for Linux plays every output with its own rate
+        IAIMPUIWinControl* x = Page(AR_T("Exclusive"), "AIMP rate");
+        y = 8;
+        Label(x, "AIMP's own output rate", 10, y, 455, 18, true);                                          y += 24;
+        Label(x, "AIMP for Linux plays every track with its own fixed rate (Preferences → Sound Output). The "
+                 "plugin changes it for every track without restarting AIMP: first PipeWire, then AIMP's rate "
+                 "– invisibly in the background – and then it checks the result. While AIMP's preferences "
+                 "are open, it waits until you close them.", 10, y, 455, 98);                                y += 106;
+        Label(x, "Legacy method", 10, y, 455, 18, true);                                                    y += 24;
+        cbRestart_ = Check(x, "Restart AIMP instead (method of earlier versions)", 10, y, 455);              y += 26;
+        Label(x, "Stops playback, closes AIMP, writes the new rate into AIMP.ini, starts AIMP again and continues "
+                 "at the same position – a short interruption on every rate change. Only if the new way does not "
+                 "work for you; while ticked, it replaces it.", 10, y, 455, 66);                             y += 72;
 #endif
 
         // --- Voicemeeter: the tab is only shown where Voicemeeter is installed (never on Linux); hidden, it
@@ -670,9 +681,15 @@ public:
             spSettle_->SetValueAsInt32(AIMPUI_SPINEDIT_PROPID_INCREMENT, 50);
         }                                                                                                    y += 30;
         cbIdle_ = Check(st, "Back to the start-up rates after a pause of (s):", 10, y, 360);
+#ifdef _WIN32
         if (cbIdle_) Bind(cbIdle_.Get(), AIMPUI_CONTROL_PROPID_HINT,
                           "When nothing plays for this long (stopped or paused), AIMP, Voicemeeter and the Windows "
                           "devices go back to the rates they had before the plugin changed them. The next track switches again.");
+#else
+        if (cbIdle_) Bind(cbIdle_.Get(), AIMPUI_CONTROL_PROPID_HINT,
+                          "When nothing plays for this long (stopped or paused), AIMP and PipeWire go back to the "
+                          "rates they had before the plugin changed them. The next track switches again.");
+#endif
         spIdle_ = Make<IAIMPUISpinEdit>(st, IID_IAIMPUISpinEdit, 375, y, 90, kRowH);
         if (spIdle_) {
             spIdle_->SetValueAsInt32(AIMPUI_SPINEDIT_PROPID_VALUETYPE, AIMPUI_SPINEDIT_VALUETYPE_INTEGER);
@@ -827,9 +844,9 @@ public:
         Select(coVmA1_.Get(), 0);
         if (SUCCEEDED(co)) CoUninitialize();
 #else
-        modes_ = {OutputMode::Auto, OutputMode::PipeWire, OutputMode::Direct};
-        Fill(coMode_.Get(), {Tr("Automatic (PipeWire if available)"), Tr("PipeWire (clock.force-rate)"),
-                             Tr("ALSA direct (nothing to switch)")});
+        modes_ = {OutputMode::Auto, OutputMode::PipeWire, OutputMode::Direct, OutputMode::PulseAudio};
+        Fill(coMode_.Get(), {Tr("Automatic (from AIMP's output device)"), Tr("PipeWire (clock.force-rate)"),
+                             Tr("ALSA direct (sound card, hw:)"), AR_T("PulseAudio")});
         Fill(coVmA1_.Get(), {Tr("(Voicemeeter is Windows only)")});
         Select(coVmA1_.Get(), 0);
 #endif
@@ -930,6 +947,7 @@ public:
         for (int b = 0; b < 4; b++) SetChecked(cbVmBus_[b].Get(), (c.vmBusMask & (1 << (b + 1))) != 0);
         SetChecked(cbVmAsio_.Get(), c.vmAsioRate);
 #else
+        SetChecked(cbRestart_.Get(), c.legacyRestart);
         SetChecked(cbVm_.Get(), c.vmEnabled);  // shown for reference only (disabled on Linux)
         SetChecked(cbVmEngine_.Get(), c.vmEngineRate);
         SetChecked(cbVmAllBuses_.Get(), c.vmAllBuses);
@@ -985,6 +1003,8 @@ public:
         for (int b = 0; b < 4; b++)
             if (cbVmBus_[b] ? Checked(cbVmBus_[b].Get()) : (engine_->cfg.vmBusMask & (1 << (b + 1))) != 0) c.vmBusMask |= 1 << (b + 1);
         c.vmAsioRate = Checked(cbVmAsio_.Get());
+#else
+        c.legacyRestart = Checked(cbRestart_.Get());
 #endif
         c.updateCheck = Checked(cbUpdate_.Get());
         int iv = Index(coInterval_.Get());
@@ -996,11 +1016,9 @@ public:
     }
 
     void Save() {
-#ifdef _WIN32
-        // AIMP's preferences opened invisibly by the plugin to change AIMP's rate (win/LiveRate.h): "Apply"
-        // saves every page - this one has nothing new, and must not change anything
-        if (win::LiveRate::Running()) return;
-#endif
+        // AIMP's preferences opened invisibly by the plugin to change AIMP's rate (win/ or linux/LiveRate.h):
+        // "Apply" saves every page - this one has nothing new, and must not change anything
+        if (plat::LiveRate::Running()) return;
         Config c = FromControls();
         bool wasEnabled = engine_->cfg.enabled;
         engine_->cfg = c;
@@ -1052,13 +1070,9 @@ public:
         for (const char* n : engine_->bitPerfect.PendingNames(engine_->cfg)) names += (names.empty() ? tstring() : tstring(AR_T(", "))) + Tr(n);
         tstring text;
         bool on = Checked(cbEnabled_.Get());
-#ifdef _WIN32
         if (!names.empty()) text = Trf("Changed when AIMP restarts: %1.", {names});
         Show(btBpRestart_.Get(), !names.empty());
         Enable(btBpRestart_.Get(), on);
-#else
-        if (!names.empty()) text = Trf("Please switch off in AIMP's sound effects: %1.", {names});
-#endif
         if (!on) text = Tr("Only works while Prevent Resampling is enabled (General tab).");
         SetText(lbBpStatus_.Get(), AIMPUI_LABEL_PROPID_TEXT, text);
     }

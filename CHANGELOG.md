@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.9.0
+
+Linux gets every function of the Windows version. AIMP for Linux plays every track with its own fixed rate, like AIMP on Windows with ASIO or WASAPI exclusive - until now the plugin could only keep PipeWire at that rate. Now AIMP's own rate follows the track on Linux too, and everything else comes along.
+
+New on Linux:
+- AIMP's own rate follows every track without restarting AIMP, the same way as on Windows since 2.8: the plugin uses AIMP's preferences invisibly in the background (no window, no taskbar entry, no focus change), PipeWire is set to the same rate at the same time, and the track keeps playing. About half a second per change. While AIMP's preferences are open, it waits until you close them
+- Only rates the sound card offers: if it cannot play the track's rate, a multiple or the next lower rate of the same family is used (192 → 96 kHz), so PipeWire does not convert to the card's rate afterwards
+- "AIMP rate" tab (the counterpart of the ASIO / Exclusive tab) with the legacy method: restart AIMP with the new rate instead. The track continues at the same position
+- Highest sample rate (General tab) works on Linux too
+- Bit-perfect mode: "Restart AIMP now" for the settings AIMP only reads at start-up (ReplayGain, peak normalization, loudness compensation, voice remover); without it they are written right after AIMP closes, as on Windows
+- Output types PipeWire, ALSA direct (AIMP opens the sound card itself, hw:) and PulseAudio, detected from AIMP's output device. PulseAudio without PipeWire only follows AIMP's rate with avoid-resampling = yes in daemon.conf; the log and the audio chain say so
+- Audio chain with Linux steps instead of Windows: PipeWire (graph rate, stream and device volume, muting, Bluetooth), PulseAudio or ALSA direct, and the rate the sound card really runs at (read from the kernel)
+- Pulsemeeter, the Linux counterpart of Voicemeeter: when AIMP plays into one of its virtual inputs, the rate is chosen for the real device behind it (A1), and the audio chain shows a Pulsemeeter step with the virtual input, its volume, the route volume and the device it plays to. Its devices run at PipeWire's rate, so nothing is resampled. Other virtual devices (qpwgraph, pw-loopback) are followed the same way
+- Another default output chosen in the desktop's sound settings while a track plays: the plugin checks the track again
+- Switching the plugin off and "Back to the start-up rates after a pause" put AIMP's rate back too; "AIMP rate changes" on the Advanced tab counts on Linux as well
+
+Fixed:
+- Switching the plugin off on its own settings page left AIMP's own rate (ASIO, WASAPI exclusive, DirectSound, Linux) at the rate of the last track, because AIMP's preferences were open. It now goes back as soon as you close them
+
+Packages:
+- Linux: the plugin is built with full RELRO, the hardening Linux distributions expect (Arch's namcap no longer warns "lacks FULL RELRO")
+- The .aimppack and every download contain the MIT license (LICENSE.txt)
+
 ## 2.8.1
 
 Up to 37 % faster sample rate changes than 2.8 with Voicemeeter (1.64 → 1.03 s of silence, ASIO into Voicemeeter Virtual ASIO) and up to 24 % without Voicemeeter (1.29 → 0.98 s from track start until the music plays again, DirectSound to the DAC; WASAPI exclusive 14 % faster). Measured with the same settings on Windows 11 with a FiiO KA11.

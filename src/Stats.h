@@ -113,9 +113,7 @@ public:
         row("Already matching:", Num(skipped));
         row("Failed:", Num(failures));
         if (!vmText.empty() || vmRestarts) row("Voicemeeter restarts:", Num(vmRestarts));
-#ifdef _WIN32
         row("AIMP rate changes:", Num(aimpLive));
-#endif
         if (aimpRestarts) row("AIMP restarts:", Num(aimpRestarts));
         if (switches)
             row("Switch time:", Trf("%1 ms (last), %2 ms (average)", {Num(lastSwitchMs), Num(switchMsTotal / switches)}));

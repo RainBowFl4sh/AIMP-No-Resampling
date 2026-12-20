@@ -2,7 +2,7 @@
 
 **Prevent Resampling** is an AIMP plugin by **Fl4sh** that switches your audio output to the **sample rate of every track**. A 44.1 kHz album plays at 44.1 kHz, a 96 kHz album at 96 kHz: Windows, Voicemeeter and your DAC follow the music, and nothing gets resampled on the way.
 
-It works with **WASAPI shared**, **Voicemeeter** (engine rate and the Windows format of all hardware outputs A1–A5), **ASIO**, **WASAPI exclusive** and **DirectSound** on Windows (there it changes AIMP's own output rate on the fly, without restarting AIMP), plus **PipeWire** on Linux (there it currently keeps PipeWire at AIMP's own rate — see [Known limitations](#known-limitations)). Everything is set up directly in AIMP under *Preferences → Plugins → Prevent Resampling*; AIMP's menu and hotkeys switch it on and off, and the **audio chain** window shows the whole way of the playing track from the file to your headphones, with every step that changes the signal. Supported: **AIMP 4.70, 5 and 6** (Windows 32/64 bit, AIMP 6 also on Linux).
+It works with **WASAPI shared**, **Voicemeeter** (engine rate and the Windows format of all hardware outputs A1–A5), **ASIO**, **WASAPI exclusive** and **DirectSound** on Windows (there it changes AIMP's own output rate on the fly, without restarting AIMP), and with **PipeWire** (also with **Pulsemeeter**, the Linux counterpart of Voicemeeter), **ALSA** and **PulseAudio** on Linux, where it changes AIMP's own rate the same way and sets PipeWire to it. Everything is set up directly in AIMP under *Preferences → Plugins → Prevent Resampling*; AIMP's menu and hotkeys switch it on and off, and the **audio chain** window shows the whole way of the playing track from the file to your headphones, with every step that changes the signal. Supported: **AIMP 4.70, 5 and 6** (Windows 32/64 bit, AIMP 6 also on Linux).
 
 <p align="center">
   <img src="docs/screenshots/chain-bit-perfect.png" width="300" alt="Audio chain window: bit-perfect">
@@ -12,7 +12,7 @@ It works with **WASAPI shared**, **Voicemeeter** (engine rate and the Windows fo
 > [!WARNING]
 > **The plugin is disabled after installation.** Enable it under *Preferences → Plugins → Prevent Resampling → General*.
 >
-> **Only use it while you are listening to music and nothing else.** The plugin changes the sample rate of your audio devices (and of Voicemeeter) with every track. If other applications play sound at the same time (games, videos, voice calls), they are affected too: short dropouts, devices re-opening, sometimes the wrong pitch. In that case disable the plugin and let Windows/AIMP resample — that is what resampling is for.
+> **Only use it while you are listening to music and nothing else.** The plugin changes the sample rate of your audio devices (and of Voicemeeter) with every track. If other applications play sound at the same time (games, videos, voice calls), they are affected too: short dropouts, devices re-opening, sometimes the wrong pitch. In that case disable the plugin and let Windows (on Linux PipeWire) and AIMP resample — that is what resampling is for.
 
 ## Contents
 
@@ -31,12 +31,14 @@ It works with **WASAPI shared**, **Voicemeeter** (engine rate and the Windows fo
 
 | AIMP | Windows 32 bit | Windows 64 bit | Linux (native) | Tested with |
 |---|---|---|---|---|
-| **6.x** | ✔ | ✔ | ✔ (see [limitations](#known-limitations)) | 6.00 Beta 7 (build 3088) |
+| **6.x** | ✔ | ✔ | ✔ | 6.00 Beta 7 (build 3095) |
 | **5.x** | ✔ | ✔ | – | 5.40 (build 2727) |
 | **4.x** (4.70 or newer) | ✔ | – (AIMP 4 is 32 bit only) | – | 4.70 (build 2254) |
 | 3.x | ✘ | – | – | 3.60: its plugin interface has no settings pages and no thread service |
 
 All functions work in AIMP 4, 5 and 6: switching, Voicemeeter, restoring on exit, the AIMP restart for ASIO / exclusive / DirectSound, the menu entries and hotkeys, the audio chain, updates and the settings page. The only differences in AIMP 4: the plugin cannot change AIMP's output device (see [Output](#output)), and the Output tab scrolls with its scroll bar only (AIMP 4 does not pass the mouse wheel on to it).
+
+**Linux:** since 2.9 AIMP 6 for Linux has the same functions as on Windows — AIMP's own rate without restart, the legacy restart, the highest rate, the bit-perfect mode with *Restart AIMP now*, the audio chain, menu, hotkeys and updates. Instead of Voicemeeter, **Pulsemeeter** is recognised (see [Pulsemeeter](#pulsemeeter-linux)). Only what does not exist on Linux is left out: the Windows device options, ASIO and the still image of the seamless restart. Tested with AIMP 6.00 Beta 7 (`.deb`) on PipeWire 1.0.
 
 **Windows:** 7, 8.1, 10 and 11 (32 and 64 bit). The plugin uses no Windows functions newer than Windows 7, and every AIMP version above was tested with Windows 7, 8, 8.1, 10 and 11 emulated by Wine (AIMP 6 itself does not start under Wine in the Windows 10/11 mode, with or without the plugin).
 
@@ -87,7 +89,7 @@ The page uses AIMP's own controls, so it follows your skin and works on Windows 
 - **Enable Prevent Resampling**: off after installation.
 - **Fall back to integer multiples**: if a device cannot play a rate, the plugin picks a multiple of the same family (44.1 → 88.2 → 176.4 kHz, 48 → 96 → 192 kHz) instead of giving up.
 - **Restore the original sample rates when AIMP closes**: Windows devices and Voicemeeter go back to the rates they had before the session — also if you disabled the plugin meanwhile. A restart by the plugin itself (ASIO / exclusive) does *not* restore, so the restarted AIMP does not have to switch again.
-- **Highest sample rate**: *No limit* (default), 384, 192, 96 or 48 kHz. A track above it is played at the highest rate of its family that fits (192 → 96, 176.4 → 88.2, 352.8 → 88.2 kHz with 96 kHz) and AIMP converts it to that rate — useful for DACs, USB or Bluetooth devices and Voicemeeter set-ups that should not run at very high rates. Rates of no family (e.g. 64 kHz) become the limit itself. Windows only: AIMP for Linux plays every track at its own rate, so the list is greyed out there.
+- **Highest sample rate**: *No limit* (default), 384, 192, 96 or 48 kHz. A track above it is played at the highest rate of its family that fits (192 → 96, 176.4 → 88.2, 352.8 → 88.2 kHz with 96 kHz) and AIMP converts it to that rate — useful for DACs, USB or Bluetooth devices and Voicemeeter set-ups that should not run at very high rates. Rates of no family (e.g. 64 kHz) become the limit itself.
 - **Do not switch for lossy formats**: MP3, AAC, Ogg Vorbis, Opus, WMA, Musepack and other lossy formats play at the current rate. AIMP's codec name decides, so FLAC in an `.ogg` or ALAC in an `.m4a` file still switches.
 - **Do not switch for these folders or playlists**: entries separated by `;`, e.g. `D:\Audiobooks; Podcasts; Chill-out`. A full path also covers its subfolders; a name matches every folder of that name anywhere in the path and every playlist of that name. *Folder...* adds a folder with AIMP's folder dialog. The log names the entry that matched.
 
@@ -96,9 +98,9 @@ The page uses AIMP's own controls, so it follows your skin and works on Windows 
 <img src="docs/screenshots/settings-output.png" width="640" alt="Output tab, scrolled through: settings, bit-perfect status and the audio chain">
 
 - **AIMP output device**: the same setting as *Playback → Output* in AIMP. It is only changed if you pick a different device here. In AIMP 4 the list is greyed out and only shows AIMP's current output — choose the device in AIMP's own settings there.
-- **Output type**: *Automatic* (recommended) detects WASAPI shared, WASAPI exclusive, ASIO or DirectSound from AIMP's output. You can force a type if detection fails.
-- **Windows device**: the device whose Windows format is switched for WASAPI shared and DirectSound. *Automatic* takes it from AIMP's output, otherwise the Windows default device.
-- **Additional devices to switch**: parts of device names separated by `;` (e.g. `FiiO; Realtek Digital`), switched together with the main device.
+- **Output type**: *Automatic* (recommended) detects WASAPI shared, WASAPI exclusive, ASIO or DirectSound from AIMP's output — on Linux PipeWire, ALSA direct (AIMP opens the sound card itself, `hw:`) or PulseAudio. You can force a type if detection fails.
+- **Windows device** (Windows only): the device whose Windows format is switched for WASAPI shared and DirectSound. *Automatic* takes it from AIMP's output, otherwise the Windows default device.
+- **Additional devices to switch** (Windows only): parts of device names separated by `;` (e.g. `FiiO; Realtek Digital`), switched together with the main device.
 - **Bit depth follows the track too** (off by default): in WASAPI shared mode the Windows format of the device also gets the track's bit depth (16, 24 or 32 bit), if the driver accepts it; otherwise the bit depth stays as it is. Not used with Voicemeeter (it mixes in 32-bit float) or for lossy formats, which have no bit depth of their own.
 - **Bit-perfect mode**: one tick switches off everything in AIMP that changes the signal (crossfade, equalizer, sound effects incl. stereo enhancer, ReplayGain, peak normalization, loudness compensation). Two more options appear: **volume to 100 %** and **no gapless playback** (AIMP's short pause between tracks). Unticking brings your previous AIMP settings back, also after AIMP was restarted. The mode only works while the plugin is enabled: with the plugin disabled it is greyed out and AIMP keeps (or gets back) its own settings — see [below](#bit-perfect-playback--what-it-needs).
 - **Status and audio chain** below the settings (the tab scrolls; the first step already shows at the bottom edge): a sign and one centred line say whether the playing track reaches your device bit-perfect — and if not, what changes it: green *Bit-perfect*, yellow *No resampling, but not bit-perfect: AIMP equalizer* (the rate is kept, but something changes the samples) or red *Not bit-perfect: AIMP resamples 96 kHz → 44.1 kHz* (resampled somewhere). Without a track it shows whether AIMP itself would change the sound. Below it follows the [audio chain](#audio-chain) with every step.
@@ -127,6 +129,8 @@ Expect a short interruption on every rate change. In rare cases AIMP may not com
 
 **ASIO driver** and **Set the ASIO driver's rate directly** are only needed if AIMP does not set the driver's rate itself.
 
+**On Linux** the tab is called **AIMP rate**. AIMP for Linux plays *every* output with its own fixed rate (*Preferences → Sound Output → Parameters*), so the plugin changes it for every track exactly as described above: PipeWire is set to the new rate at the same time (`clock.force-rate`), AIMP's preferences are used invisibly (the window is never shown, gets no taskbar entry and never takes the focus), and the track keeps playing. Only rates the sound card offers are used: PipeWire lists them, and for a card AIMP opens directly (`hw:`) the kernel does. The legacy method works on Linux too: a small helper process waits until AIMP has closed, writes the new rate into `AIMP.ini` and starts AIMP again (without a still image).
+
 ### Voicemeeter
 
 <img src="docs/screenshots/settings-voicemeeter.png" width="640" alt="Voicemeeter tab">
@@ -145,7 +149,17 @@ If AIMP plays straight to a device (DirectSound or WASAPI) that a running Voicem
 > [!IMPORTANT]
 > Tick **"Auto restart audio engine (all devices)"** in Voicemeeter's settings. Without it, outputs on WDM (e.g. A2) can turn red after a rate change. Voicemeeter's API has no parameter for this option, so the plugin cannot set it for you.
 
-The **A1 output device** list (WDM / KS / MME / ASIO) comes straight from Voicemeeter; the choice is sent to Voicemeeter when you click *Apply*. The plugin never starts Voicemeeter. If it is not installed or not running, this part stays inactive; if Voicemeeter is started while AIMP runs, the plugin notices it within a few seconds and switches the current track. The same happens when you pick another device for A1–A5 in Voicemeeter or change its engine rate while a track plays: the plugin checks the track again within two seconds. Do not use Voicemeeter's equalizer or other effects on the bus and keep its fader at 0 dB for bit-perfect output. The tab is only shown where Voicemeeter is installed (so never on Linux); without Voicemeeter the plugin does not mention it anywhere. Support for Linux mixers such as Pulsemeeter may follow.
+The **A1 output device** list (WDM / KS / MME / ASIO) comes straight from Voicemeeter; the choice is sent to Voicemeeter when you click *Apply*. The plugin never starts Voicemeeter. If it is not installed or not running, this part stays inactive; if Voicemeeter is started while AIMP runs, the plugin notices it within a few seconds and switches the current track. The same happens when you pick another device for A1–A5 in Voicemeeter or change its engine rate while a track plays: the plugin checks the track again within two seconds. Do not use Voicemeeter's equalizer or other effects on the bus and keep its fader at 0 dB for bit-perfect output. The tab is only shown where Voicemeeter is installed (so never on Linux); without Voicemeeter the plugin does not mention it anywhere. On Linux, Pulsemeeter takes Voicemeeter's place (below).
+
+#### Pulsemeeter (Linux)
+
+**Pulsemeeter** is the Linux counterpart of Voicemeeter: virtual inputs (like VAIO / AUX), hardware outputs A1, A2 … and a mixer. Unlike Voicemeeter it has no engine of its own: its virtual devices live inside PipeWire and run at PipeWire's rate, which the plugin sets anyway. So there is nothing extra to switch and no tab for it — the plugin only has to know about it:
+
+- When AIMP plays into one of Pulsemeeter's virtual inputs (as the default output, or moved there in the desktop's sound settings), the plugin follows the route to the **real device behind it** (A1) and picks a rate that device offers, the same way as without Pulsemeeter.
+- The audio chain shows a **Pulsemeeter** step: the virtual input, its volume, the volume of the route to A1 (if *per-route volume* is used) and the device it plays to. Below 100 % these volumes change the samples. Pulsemeeter's equalizer and effects are not checked; leave them off for bit-perfect output.
+- If Pulsemeeter is set up but AIMP plays straight to a device, the step says *Not involved*. Virtual devices made by hand (e.g. with qpwgraph or `pw-loopback`) are shown as *Virtual devices*.
+
+Tested with Pulsemeeter 2.2 on PipeWire 1.0.
 
 ### Advanced
 
@@ -194,9 +208,12 @@ The **audio chain** (at the bottom of the Output tab, and as a window of its own
 | **AIMP volume** | AIMP's volume: anything below 100 % changes the samples |
 | **AIMP output** | the output AIMP plays into, its type (WASAPI shared / exclusive, ASIO, DirectSound, PipeWire, ALSA), the rate and who set it (the plugin or AIMP's fixed rate) |
 | **Windows** | the default format of the device in WASAPI shared and DirectSound mode (rate, bit depth), how Windows mixes, its volume, muting and audio enhancements; not involved with ASIO / exclusive |
-| **PipeWire** (Linux) | the graph rate, compared with AIMP's rate |
+| **PipeWire** (Linux) | the graph rate (set by the plugin or chosen by PipeWire), compared with AIMP's rate; AIMP's stream volume and the device's software volume in PipeWire (below 100 % they change the samples), muting, Bluetooth (compressed again); a second conversion if the sound card runs at another rate |
+| **PulseAudio** (Linux) | PulseAudio's rate and whether it follows AIMP (`avoid-resampling = yes`) |
+| **ALSA** (Linux) | ALSA direct: AIMP opens the sound card itself, no sound server in between |
+| **Pulsemeeter** (Linux) | the virtual input AIMP plays into, its volume and the route volume (below 100 % they change the samples), the device it plays to; runs at PipeWire's rate, so nothing is resampled |
 | **Voicemeeter** | the engine rate, if AIMP plays into Voicemeeter |
-| **Device** | the device that is heard (for Voicemeeter the device on A1) with its rate |
+| **Device** | the device that is heard (for Voicemeeter the device on A1) with its rate — on Linux the rate the sound card really runs at, read from the kernel (`/proc/asound`) |
 | **Result** | green *Bit-perfect*; yellow *Almost bit-perfect* (only hints, e.g. crossfade, muted or enhancements that may be on) or *No resampling, but not bit-perfect* (e.g. equalizer, ReplayGain, volume below 100 %); red *Not bit-perfect* when the track is resampled anywhere, with all reasons |
 
 <p align="center">
@@ -205,7 +222,7 @@ The **audio chain** (at the bottom of the Output tab, and as a window of its own
   <img src="docs/screenshots/chain-not-bit-perfect.png" width="270" alt="Not bit-perfect: AIMP resamples, the plugin is disabled">
 </p>
 
-Every step has a symbol in a coloured circle: green for unchanged, red for a step that changes the signal, yellow for a hint, blue for information. Inside a step, values that change the signal are red and hints yellow (the plugin draws these itself, so the skin's accent colour does not tint them). The chain follows the playing track while the tab or the window is open and is updated at once when a track starts, pauses or stops; the window is as high as the chain and grows or shrinks with it, so nothing needs scrolling. Steps that do not take part are marked *Not involved* (Windows with exclusive / ASIO, Voicemeeter when AIMP does not play into it); Voicemeeter is left out only where it is not installed. If AIMP restarts (*Restart AIMP now*, legacy method), an open window comes back at the same place. Voicemeeter's equalizer, effects and faders are not visible to the plugin; the window reminds you of them.
+Every step has a symbol in a coloured circle: green for unchanged, red for a step that changes the signal, yellow for a hint, blue for information. Inside a step, values that change the signal are red and hints yellow (the plugin draws these itself, so the skin's accent colour does not tint them). The chain follows the playing track while the tab or the window is open and is updated at once when a track starts, pauses or stops; the window is as high as the chain and grows or shrinks with it, so nothing needs scrolling. Steps that do not take part are marked *Not involved* (Windows with exclusive / ASIO, Voicemeeter or Pulsemeeter when AIMP does not play into it); Voicemeeter and Pulsemeeter are left out only where they are not installed. If AIMP restarts (*Restart AIMP now*, legacy method), an open window comes back at the same place. Voicemeeter's equalizer, effects and faders are not visible to the plugin; the window reminds you of them.
 
 ## How it works
 
@@ -218,13 +235,14 @@ Every step has a symbol in a coloured circle: green for unchanged, red for a ste
 | **WASAPI exclusive** (event / push) | AIMP opens the device itself, but with its own fixed rate. | Changed without restart |
 | **ASIO** | AIMP drives the ASIO driver with its own fixed rate. With *Voicemeeter Virtual ASIO* the Voicemeeter engine is switched first. | Changed without restart |
 | **DirectSound** | The Windows default format is switched, and AIMP's own fixed rate as well. | Changed without restart |
-| **PipeWire** (Linux) | AIMP for Linux resamples every track to its own fixed rate (*Sound Output → Parameters*). The PipeWire graph rate is set to **that** rate with `pw-metadata -n settings 0 clock.force-rate <Hz>`, so PipeWire does not resample a second time. It is released when AIMP closes. | Not changed yet (planned for Linux) |
-| **ALSA direct** (Linux) | Nothing is changed; AIMP opens the device with its own fixed rate. | Not changed yet (planned for Linux) |
+| **PipeWire** (Linux) | AIMP for Linux plays every track with its own fixed rate (*Sound Output → Parameters*). The plugin changes that rate and sets the PipeWire graph to the same rate with `pw-metadata -n settings 0 clock.force-rate <Hz>`, so neither resamples. Released when AIMP closes or the plugin is switched off. | Changed without restart |
+| **ALSA direct** (Linux) | AIMP opens the sound card itself (`hw:`); nothing else to switch. | Changed without restart |
+| **PulseAudio** (Linux, without PipeWire) | Nothing can be set from outside; PulseAudio follows AIMP's rate only with `avoid-resampling = yes` in `/etc/pulse/daemon.conf` (otherwise it converts everything to its default rate — the log and the chain say so). | Changed without restart |
 
 3. It picks a rate that **all** devices in the chain support, or an integer multiple of the same family.
 4. If everything already matches, **nothing** happens: albums with one rate play without any gap.
 5. Otherwise it pauses briefly, switches (hardware first, the device AIMP plays into last), restarts Voicemeeter if needed and continues the track **at the same position**. Music that you paused or stopped is never started by the plugin.
-6. While the track plays, the plugin watches the output: another device in AIMP, a new Windows default device (e.g. headphones plugged in), another format chosen in Windows, or another device or engine rate in Voicemeeter. The track is then checked again right away instead of only with the next track — at most three times per track, so a device that keeps changing cannot start an endless loop.
+6. While the track plays, the plugin watches the output: another device in AIMP, a new Windows default device (e.g. headphones plugged in), another format chosen in Windows, another device or engine rate in Voicemeeter, or (Linux) another default output in the desktop's sound settings. The track is then checked again right away instead of only with the next track — at most three times per track, so a device that keeps changing cannot start an endless loop.
 
 ### Timing and hardware detection
 
@@ -279,13 +297,14 @@ The settings file is created with all defaults on the first start (plugin **disa
 - Internet radio and other streams (URLs) are never switched: switching would interrupt the stream (and with the legacy restart method restart AIMP on every station). They play at the current rate; the log says *internet stream - not switched*.
 - ASIO: most drivers allow only one client. *Set the ASIO driver's rate directly* only works if AIMP releases the driver when stopping.
 - Bit depth following the track only works in WASAPI shared mode and only with drivers that accept the format; Wine (used for the tests) cannot change Windows device formats at all.
-- Linux: AIMP for Linux (6.00 Beta 7) always resamples to its own fixed rate, like on Windows. The *highest sample rate* setting has no effect there. Until AIMP's own rate can be changed on Linux, the plugin only keeps PipeWire at AIMP's rate, which avoids a second resampling step; playback is not yet bit-perfect for tracks with other rates. Only PipeWire is switched (plain PulseAudio is not).
+- Linux: AIMP's own rate is changed through AIMP's preferences window, as on Windows. AIMP for Linux always runs on X11 (on a Wayland desktop through XWayland), which the plugin needs for that; if a future AIMP build works differently, the plugin keeps PipeWire at AIMP's rate and says so in the log — tick the legacy method on the *AIMP rate* tab then. Plain PulseAudio cannot be switched from outside: set `avoid-resampling = yes` in `/etc/pulse/daemon.conf`. PipeWire's rate is set with `pw-metadata` (package `pipewire-bin` on Debian/Ubuntu, `pipewire-utils` on Fedora); the plugin also reads `pw-dump` and `pactl` for the audio chain.
 
 ## Troubleshooting
 
 - **Plugin does not appear in AIMP:** check that you use AIMP 4.70 or newer. Install it with the `.aimppack` and restart AIMP. When copying by hand, the plugin file has to be directly in `Plugins/PreventResampling/` (no `x64` sub-folder), the ZIP has to match your AIMP (32 or 64 bit), and the plugin has to be ticked under *Preferences → Plugins*.
 - **Installing over an older version fails:** use the `.aimppack`, not the DLL. AIMP is running and holds the old DLL.
 - **Nothing happens:** the plugin is off after installation — enable it on the *General* tab. Then check the *Advanced* tab or the log. With ASIO / WASAPI exclusive / DirectSound the log shows each change of AIMP's rate (*AIMP: 44.1 kHz -> 96 kHz without restart*) or why it was not possible.
+- **Linux: "pw-metadata not found"** in the log: install `pipewire-bin` (Debian/Ubuntu) or `pipewire-utils` (Fedora/Arch: part of `pipewire`).
 - **A Voicemeeter output turns red:** tick *Auto restart audio engine (all devices)* in Voicemeeter.
 - **"No suitable rate":** the driver reports no support for the rate (and no multiple) in exclusive mode.
 - **AIMP does not come back after a restart** (legacy method): start AIMP yourself. The log shows each step of the restart helper. Untick the legacy method if it happens again.
@@ -314,7 +333,7 @@ GCC/MinGW release builds are optimised for size (`-Os`, unused code removed, no 
 
 **AIMP package:** `tools/make_aimppack.py --x86 <dll> --x64 <dll> --linux <so>` builds the `.aimppack` and its `.sha256`.
 
-**GitHub Actions:** every push builds MSVC x64/Win32 (with an export check), Linux x64 with the mock test, MinGW x64/x86 and tests the 64-bit DLL under Wine, once more with a simulated Voicemeeter. Pushing a tag `v<version>` (matching `project(... VERSION ...)` in `CMakeLists.txt`) publishes a GitHub release with the `.aimppack`, its `.sha256` and the matching section of `CHANGELOG.md` — that is what the update check finds.
+**GitHub Actions:** every push builds MSVC x64/Win32 (with an export check), Linux x64 with the mock test, MinGW x64/x86 and tests the 64-bit DLL under Wine, once more with a simulated Voicemeeter. The workflow never touches GitHub releases: they are created by hand with the tested `.aimppack`, its `.sha256` and the ZIPs. The update check reads the newest release and checks the `.aimppack` against GitHub's SHA-256 digest (or the attached `.sha256`).
 
 ## Tests
 
@@ -328,4 +347,4 @@ cmake -S . -B build -DAR_BUILD_TESTS=ON && cmake --build build && ctest --test-d
 
 ## License
 
-[MIT](LICENSE) © 2026 Fl4sh (RainBowFl4sh). The AIMP SDK headers in `sdk/` are not covered: they are © Artem Izmaylov and subject to AIMP's license.
+[MIT](LICENSE) © 2026 Fl4sh (RainBowFl4sh). The AIMP SDK headers in `sdk/` are not covered: they are © Artem Izmaylov and subject to AIMP's license. The `.aimppack` and every download contain the license as `LICENSE.txt`.

@@ -210,8 +210,9 @@ public:
                 return const_cast<PChar>(AR_T("v" AR_VERSION " \u2013 switches the output sample rate to the track's rate (no resampling)"));
             case AIMP_PLUGIN_INFO_FULL_DESCRIPTION:
                 return const_cast<PChar>(AR_T("Version " AR_VERSION ". Supports WASAPI shared, Voicemeeter (engine rate and "
-                                              "A1-A5 devices) and PipeWire on Linux; ASIO, WASAPI exclusive and DirectSound "
-                                              "by changing AIMP's own rate without a restart. For AIMP 4.70, 5 and 6. Disabled after installation - "
+                                              "A1-A5 devices); ASIO, WASAPI exclusive and DirectSound by changing AIMP's own rate without a restart. "
+                                              "On Linux: AIMP's own rate without a restart, PipeWire, ALSA direct and PulseAudio. "
+                                              "For AIMP 4.70, 5 and 6. Disabled after installation - "
                                               "enable it in Preferences -> Plugins -> " AR_PLUGIN_NAME "."));
         }
         return nullptr;
@@ -346,7 +347,10 @@ public:
         if (!e) return S_OK;
 #ifdef _WIN32
         win::WindowRestorer::Get().End();
-        win::LiveRate::Get().Cancel();  // a hidden switch of AIMP's rate that is still running
+#endif
+        plat::LiveRate::Get().Cancel();  // a hidden switch of AIMP's rate that is still running
+#ifndef _WIN32
+        lnx::FactsCache::Get().Stop();  // the audio chain's helper thread
 #endif
         if (disp_ && hook_) disp_->Unhook(hook_.Get());
         hook_.Reset();

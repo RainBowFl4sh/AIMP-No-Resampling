@@ -99,6 +99,7 @@ public:
     static bool Available() { return InPath("pw-metadata"); }
 
     uint32_t Forced() const { return forced_; }
+    void Adopt(uint32_t hz) { forced_ = hz; }  // set by the plugin before AIMP restarted
 
     // The rate PipeWire is forced to right now (0 = none) - another program or a restart of PipeWire may have
     // changed it since the plugin set it. False if it could not be read.

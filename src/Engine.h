@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #endif
 #include <functional>
+#include <map>
 
 #include "AimpOutput.h"
 #include "BitPerfect.h"
@@ -21,12 +22,20 @@
 #include "apiPlaylists.h"
 #include "apiThreading.h"
 #ifdef _WIN32
-#include <map>
 #include "win/LiveRate.h"
 #include "win/Restart.h"
+#else
+#include "linux/LiveRate.h"
+#include "linux/Restart.h"
 #endif
 
 namespace ar {
+
+#ifdef _WIN32
+namespace plat = win;  // AIMP's own rate without restart: win/LiveRate.h, linux/LiveRate.h (same interface)
+#else
+namespace plat = lnx;
+#endif
 
 class Task : public ComObject<IAIMPTask> {
     std::function<void()> fn_;
@@ -116,6 +125,9 @@ private:
     uint32_t aimpStartRate_ = 0;
     int64_t idleSince_ = 0;
     bool aimpChangedByPlugin_ = false;
+    // 2.9: switched off while AIMP's preferences were open (e.g. on the plugin's own page): AIMP's rate goes back
+    // as soon as they are closed (Tick)
+    std::atomic<bool> restoreWhenClosed_{false};
     // Set by the main thread, read by the worker without waiting for the main thread (which may be closing AIMP)
     std::atomic<bool> idleOn_{false}, playing_{false}, terminating_{false};
     std::atomic<int> idleSecs_{30};
@@ -125,6 +137,10 @@ private:
     int64_t preEndAt_ = 0;
     Ptr<IAIMPPlaylistItem> preItem_;
     int64_t lastVmCheck_ = 0;
+    // 2.9, Linux (worker only): PipeWire's default output while AIMP plays into PipeWire - another device chosen in
+    // the desktop's sound settings may need another rate (checked every 3 s like Voicemeeter)
+    bool pwWatch_ = false;
+    tstring pwSink_;
     std::mutex timingM_;
     tstring pendingTiming_;
     int64_t pendingStarted_ = 0, pendingStopped_ = 0;
@@ -205,8 +221,22 @@ private:
                : tstring(AR_T("Restarting AIMP to apply the bit-perfect mode")));
         return true;
 #else
-        (void)file; (void)pos; (void)hz; (void)seamless;
-        return false;
+        // Linux: no still image - AIMP closes and the helper starts it again once the values are written
+        (void)seamless;
+        if ((hz && aimpSync.rateKey.empty()) || aimpSync.profileDir.empty()) return false;
+        ResumeInfo r;
+        r.file = file;
+        r.position = pos;
+        r.rate = hz;
+        r.time = (long long)time(nullptr);
+        aimpSync.SaveResume(r);
+        tstring patches = BpPatchText(bitPerfect.Pending(cfg));
+        if (!lnx::LaunchRestartHelper(hz, aimpSync.profileDir + AR_T("AIMP.ini"), aimpSync.rateKey, patches, true)) return false;
+        patchesHandedOver_ = true;
+        if (beforeRestart) beforeRestart();
+        Log(hz ? AR_T("Restarting AIMP with ") + Khz(hz) + AR_T(" (") + aimpSync.rateKey + AR_T(")")
+               : tstring(AR_T("Restarting AIMP to apply the bit-perfect mode")));
+        return true;
 #endif
     }
 
@@ -263,19 +293,23 @@ private:
         // device), then AIMP, then AIMP's setting is checked. The legacy option restarts AIMP instead.
         // Where AIMP's rate cannot change, the devices stay at AIMP's rate so the pitch is always right.
         bool restartOutput = NeedsAimpRestart(mode);
-#ifdef _WIN32
         bool canRestart = restartOutput && j.cfg.legacyRestart && aimpRate;
         bool live = restartOutput && !canRestart && aimpRate;
-#else
-        bool canRestart = false, live = false;
-#endif
-        bool passive = restartOutput && !canRestart && !live;
         TrackInfo t = j.track;
         tstring note;
-#ifdef _WIN32
+#ifndef _WIN32
+        // 2.9: AIMP for Linux built without the GTK functions the plugin needs (another toolkit): AIMP keeps its rate
+        bool supported = true;
+        if (live) OnMain([&supported] { supported = lnx::LiveRate::Supported(); }, true);
+        if (live && !supported) {
+            live = false;
+            note = tstring(AR_T("AIMP's rate cannot be changed in this AIMP - devices stay at AIMP's rate (")) + Khz(aimpRate) + AR_T(")");
+        }
+#endif
+        bool passive = restartOutput && !canRestart && !live;
         if (live) {
             bool open = false;
-            OnMain([&open] { open = win::LiveRate::PreferencesOpen(); }, true);
+            OnMain([&open] { open = plat::LiveRate::PreferencesOpen(); }, true);
             if (open) {  // never touch the window the user works in
                 live = false;
                 passive = true;
@@ -288,7 +322,6 @@ private:
                 note = tstring(AR_T("AIMP's rate cannot be changed in this AIMP - devices stay at AIMP's rate (")) + Khz(aimpRate) + AR_T(")");
             }
         }
-#endif
         if (passive) {
             if (!aimpRate) {
                 stats.Update([&](Stats& s) {
@@ -303,35 +336,10 @@ private:
             }
             t.rate = aimpRate;
         }
-#ifndef _WIN32
-        // AIMP for Linux also resamples every track to its own fixed rate (AIMPSoundOut\DeviceFreq),
-        // whatever the device does. Forcing PipeWire to the track's rate would resample a second time
-        // (e.g. 96 -> 44.1 in AIMP, 44.1 -> 96 in PipeWire), so PipeWire follows AIMP's rate instead.
-        if (!aimpRate) {
-            stats.Update([&](Stats& s) {
-                s.modeText = ModeName(mode);
-                s.note = AR_T("AIMP's output rate unknown - nothing changed");
-                if (!j.selfRestart) s.skipped++;
-            });
-            if (!j.selfRestart)
-                Log(AR_T("Track ") + Khz(j.track.rate) + AR_T(" | ") + ModeName(mode) +
-                    AR_T(" | AIMP's output rate unknown - nothing changed"));
-            return;
-        }
-        if (t.rate != aimpRate)
-            note = tstring(AR_T("AIMP resamples to its own rate (")) + Khz(aimpRate) + AR_T(")") +
-                   (mode == OutputMode::PipeWire ? AR_T(" - PipeWire follows AIMP") : AR_T(""));
-        t.rate = aimpRate;
-#endif
-
         // Highest rate (General tab): 192 -> 96, 176.4 -> 88.2 kHz etc.; AIMP resamples the track then.
         // Only where the plugin follows the track: AIMP's own fixed rate where it cannot change (preferences
         // open, Linux) is AIMP's setting, and the devices behind AIMP must keep running at it.
-#ifdef _WIN32
         bool followsTrack = !passive;
-#else
-        bool followsTrack = false;
-#endif
         uint32_t unlimited = t.rate, limited = followsTrack ? LimitRate(t.rate, j.cfg.maxRate) : t.rate;
         if (limited != t.rate) {
             note += tstring(note.empty() ? AR_T("") : AR_T("; ")) + AR_T("limited to ") + Khz(limited) + AR_T(" (highest rate setting)");
@@ -341,7 +349,6 @@ private:
         Decision d = rc.Prepare(t);
         std::vector<uint32_t> liveWanted;
         uint32_t liveTarget = 0;
-#ifdef _WIN32
         // The rates AIMP should take; if AIMP's list for this output is known and offers none of them, AIMP
         // keeps its rate and the devices follow AIMP instead
         if (live && d.rate) {
@@ -362,11 +369,17 @@ private:
                 liveTarget = liveWanted[0];
             }
         }
+#ifdef _WIN32
         if (passive && !d.vm) d.apply = d.stopPlayback = false;  // nothing to keep in sync
         if (d.vmNotRunning) {
             waitForVm_ = true;
             note += tstring(note.empty() ? AR_T("") : AR_T("; ")) + AR_T("Voicemeeter is not running - switching as soon as it starts");
         }
+#endif
+#ifndef _WIN32
+        pwWatch_ = d.mode == OutputMode::PipeWire;
+        if (pwWatch_ && j.outputChange) pwSink_.clear();  // read again (CheckPipeWireDefault)
+        if (pwWatch_ && pwSink_.empty()) pwSink_ = lnx::DefaultSinkName();
 #endif
         tstring vmText = rc.VoicemeeterStatus();
         bool vmChain = false;
@@ -414,14 +427,10 @@ private:
         }
         bool devApply = d.apply;
         if (aimpNeeds) d.apply = d.stopPlayback = true;
-#ifdef _WIN32
         // Without restart: AIMP changes its output while the track keeps playing; playback only stops if
         // devices change as well (as with every other output), and AIMP takes the new rate meanwhile
         bool liveNeeds = live && liveTarget && liveTarget != aimpRate;
         if (liveNeeds) d.apply = true;
-#else
-        bool liveNeeds = false;
-#endif
         if (!d.apply) {
             stats.Update([&](Stats& s) {
                 if (!j.selfRestart) s.skipped++;
@@ -462,40 +471,39 @@ private:
         applying_ = true;
         if (devApply) rc.last = RateController::Times();
         // 2.8.1: when AIMP's own rate follows, that step gives the devices their time - no fixed pause before it
-#ifdef _WIN32
         bool settleNow = !(live && liveTarget && liveTarget != aimpRate);
-#else
-        bool settleNow = true;
-#endif
-#ifdef _WIN32
-        win::LiveRate::Result timingLive;
+        plat::LiveRate::Result timingLive;
         bool timingLiveUsed = false;
-        // 2.8.1 (P2): devices (Windows formats, Voicemeeter's engine) and AIMP's own rate at the same time
-        // instead of one after the other. Not for an ASIO driver the plugin sets itself: AIMP needs its result.
-        win::LiveRate::Result parallelLive;
+        // 2.8.1 (P2): devices (Windows formats, Voicemeeter's engine; Linux: PipeWire) and AIMP's own rate at the
+        // same time instead of one after the other. Not for an ASIO driver the plugin sets itself: AIMP needs its result.
+        plat::LiveRate::Result parallelLive;
+#ifdef _WIN32
         bool parallel = devApply && liveNeeds && !d.asioDirect && !quit_ && gen_ == j.gen;
+#else
+        bool parallel = devApply && liveNeeds && !quit_ && gen_ == j.gen;
+#endif
         uint32_t result = d.rate;
         if (parallel) {
             std::thread dev([&rc, &d, &result] {
+#ifdef _WIN32
                 HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
                 result = rc.Apply(d, true);  // the pause after the devices stays: AIMP is usually done earlier
+#ifdef _WIN32
                 if (SUCCEEDED(co)) CoUninitialize();
+#endif
             });
             parallelLive = SwitchAimpLive(liveWanted);
             dev.join();
         } else if (devApply) {
             result = rc.Apply(d, settleNow);
         }
-#else
-        uint32_t result = devApply ? rc.Apply(d, settleNow) : d.rate;
-#endif
-#ifdef _WIN32
         bool liveOk = true;
         uint32_t liveGot = 0;
         if (liveNeeds && !quit_ && gen_ == j.gen) {
             std::vector<uint32_t> want = liveWanted;
             if (devApply && result && result != d.rate) want = {result};  // e.g. an ASIO driver set by the plugin
-            win::LiveRate::Result lr = parallel ? parallelLive : SwitchAimpLive(want);
+            plat::LiveRate::Result lr = parallel ? parallelLive : SwitchAimpLive(want);
             timingLive = lr;
             timingLiveUsed = true;
             if (!lr.list.empty()) aimpLists_[j.track.aimpOutput] = lr.list;
@@ -512,6 +520,7 @@ private:
                 Log(AR_T("  AIMP: ") + Khz(aimpRate) + AR_T(" -> ") + Khz(liveGot) + AR_T(" without restart (") + Num(lr.ms) +
                     AR_T(" ms)"));
                 if (!devApply) result = liveGot;
+#ifdef _WIN32
                 // Voicemeeter's ASIO driver runs at the engine rate, whatever AIMP asks for: both must match
                 uint32_t eng = d.vm && d.mode == OutputMode::Asio ? win::Voicemeeter::Get().EngineRate() : 0;
                 if (eng && eng != liveGot) {
@@ -524,6 +533,7 @@ private:
                 } else if (eng) {
                     Log(AR_T("  Voicemeeter's engine and AIMP: ") + Khz(eng));
                 }
+#endif
             } else {
                 if (lr.open) livePending_ = true;
                 Log(AR_T("  AIMP's rate stays at ") + Khz(liveGot) + AR_T(": ") + lr.why +
@@ -542,7 +552,6 @@ private:
                 result = 0;
             }
         }
-#endif
         lastApplyEnd_ = NowMs();
         applying_ = false;
         int64_t dt = NowMs() - t0;
@@ -560,13 +569,13 @@ private:
             }
 #ifdef _WIN32
             if (d.vm && devApply && d.vmEngine) s.vmRestarts++;
+#endif
             if (liveNeeds) {
                 if (liveGot) s.aimpRate = liveGot;
                 if (liveOk) s.aimpLive++;
                 else s.note = tstring(AR_T("AIMP's rate could not be changed - it stays at ")) + Khz(liveGot);
                 if (!liveOk && devApply) s.deviceRate = liveGot;
             }
-#endif
         });
         WatchVoicemeeter(d);
 
@@ -585,7 +594,6 @@ private:
                 if (rc.last.vm >= 5) part(AR_T("Voicemeeter"), rc.last.vm);
                 part(AR_T("settle"), rc.last.settle);
             }
-#ifdef _WIN32
             if (timingLiveUsed) {
                 part(AR_T("AIMP"), timingLive.ms);
                 if (timingLive.msPage)
@@ -596,10 +604,7 @@ private:
                                    : tstring(AR_T(", closes in the background"))) +
                               AR_T(")");
             }
-#endif
-#ifdef _WIN32
             if (parallel) timing += AR_T(" | devices and AIMP at the same time");
-#endif
             part(AR_T("switch"), dt);
             if (j.preStart) {  // finished when the next track plays (PreStartGuard, OnStreamStart)
                 std::lock_guard<std::mutex> l(timingM_);
@@ -694,9 +699,7 @@ private:
             legacy = cfg.legacyRestart;
             playing = player && player->GetState() == AIMP_PLAYER_STATE_PLAYING;
             aimpNow = lastAimpRate_;
-#ifdef _WIN32
-            prefs = win::LiveRate::PreferencesOpen() || win::LiveRate::Running();
-#endif
+            prefs = plat::LiveRate::PreferencesOpen() || plat::LiveRate::Running();
         }, true);
         if (quit_ || terminating_ || playing) return;
         Log(AR_T("Nothing played for ") + Num(secs) + AR_T(" s - back to the rates from before the plugin changed them"));
@@ -715,9 +718,7 @@ private:
         OnMain([&] {
             legacy = cfg.legacyRestart;
             aimpNow = lastAimpRate_;
-#ifdef _WIN32
-            prefs = win::LiveRate::PreferencesOpen() || win::LiveRate::Running();
-#endif
+            prefs = plat::LiveRate::PreferencesOpen() || plat::LiveRate::Running();
             playing = player && player->GetState() == AIMP_PLAYER_STATE_PLAYING;
 #ifndef _WIN32
             playing = false;  // Linux: PipeWire only follows AIMP's own rate - releasing it needs no stop
@@ -740,19 +741,16 @@ private:
     // Worker: AIMP (without restart), Voicemeeter and the devices back to the rates from before the plugin
     void RestoreStart(RateController& rc, uint32_t aimpNow, bool legacy, bool prefs) {
         applying_ = true;
-#ifdef _WIN32
         // AIMP first: with Voicemeeter Virtual ASIO, AIMP and Voicemeeter's engine have to match again
         if (aimpChangedByPlugin_ && aimpStartRate_ && aimpNow != aimpStartRate_ && !legacy && !prefs) {
-            win::LiveRate::Result lr = SwitchAimpLive({aimpStartRate_});
+            plat::LiveRate::Result lr = SwitchAimpLive({aimpStartRate_});
             if (lr.ok) Log(AR_T("  AIMP: ") + Khz(aimpNow) + AR_T(" -> ") + Khz(aimpStartRate_) + AR_T(" without restart (") + Num(lr.ms) + AR_T(" ms)"));
             else Log(AR_T("  AIMP's rate stays at ") + Khz(lr.got ? lr.got : aimpNow) + AR_T(": ") + lr.why);
+        } else if (aimpChangedByPlugin_ && aimpStartRate_ && aimpNow != aimpStartRate_ && !legacy && prefs) {
+            Log(AR_T("  AIMP's preferences are open - AIMP's rate goes back to ") + Khz(aimpStartRate_) + AR_T(" when they are closed"));
+            restoreWhenClosed_ = true;  // aimpChangedByPlugin_ stays: RestoreAfterDisable comes back for AIMP's rate
         }
-#else
-        (void)legacy;
-        (void)prefs;
-        (void)aimpNow;
-#endif
-        aimpChangedByPlugin_ = false;
+        if (!restoreWhenClosed_) aimpChangedByPlugin_ = false;
         rc.Shutdown(true);
         lastApplyEnd_ = NowMs();
         applying_ = false;
@@ -768,32 +766,31 @@ private:
         }, false);
     }
 
-#ifdef _WIN32
     static tstring RateList(const std::vector<uint32_t>& l) {
         tstring r;
         for (uint32_t v : l) r += (r.empty() ? AR_T("") : AR_T(", ")) + Num(v);
         return r;
     }
 
-    // Worker: AIMP's own rate without restart (win/LiveRate.h runs on the main thread, the worker waits)
-    win::LiveRate::Result SwitchAimpLive(const std::vector<uint32_t>& wanted) {
+    // Worker: AIMP's own rate without restart (win/ or linux/LiveRate.h runs on the main thread, the worker waits)
+    plat::LiveRate::Result SwitchAimpLive(const std::vector<uint32_t>& wanted) {
         struct Wait {
             std::mutex m;
             std::condition_variable cv;
             bool done = false;
-            win::LiveRate::Result r;
+            plat::LiveRate::Result r;
         };
         // 2.8.1: the window of the switch before may still be closing in the background - wait for it
         for (int i = 0; i < 100 && !quit_; i++) {
             bool running = false;
-            OnMain([&running] { running = win::LiveRate::Running(); }, true);
+            OnMain([&running] { running = plat::LiveRate::Running(); }, true);
             if (!running) break;
             SleepMs(10);
         }
         auto w = std::make_shared<Wait>();
         OnMain([this, w, wanted] {
-            win::LiveRate::Get().Start(wanted, [this] { return aimpSync.LiveAimpRate(); },
-                                       [this, w](const win::LiveRate::Result& r) {
+            plat::LiveRate::Get().Start(wanted, [this] { return aimpSync.LiveAimpRate(); },
+                                       [this, w](const plat::LiveRate::Result& r) {
                                            if (r.got) lastAimpRate_ = r.got;  // the plugin's own change (see Tick)
                                            std::lock_guard<std::mutex> l(w->m);
                                            w->r = r;
@@ -805,13 +802,12 @@ private:
         for (int64_t until = NowMs() + 15000; !w->done && !quit_ && NowMs() < until;)
             w->cv.wait_for(l, std::chrono::milliseconds(100));
         if (!w->done) {
-            win::LiveRate::Result r;
-            r.why = quit_ ? L"AIMP is closing" : L"no answer";
+            plat::LiveRate::Result r;
+            r.why = quit_ ? AR_T("AIMP is closing") : AR_T("no answer");
             return r;
         }
         return w->r;
     }
-#endif
 
     // Worker, every 2 s while AIMP plays into Voicemeeter: did someone change A1-A5 or the engine rate?
     void CheckVoicemeeterChanged() {
@@ -827,6 +823,20 @@ private:
         vmRate_ = sr;
         vmWatch_ = false;  // until the check is done
         OnMain([this, what] { OutputChanged(what); }, false);
+#endif
+    }
+
+    // Worker, Linux: has another PipeWire output been chosen as default (desktop sound settings)? Reported to the main
+    // thread like a Windows device change (Tick)
+    void CheckPipeWireDefault() {
+#ifndef _WIN32
+        tstring now = lnx::DefaultSinkName();
+        if (now.empty() || now == pwSink_) return;
+        bool first = pwSink_.empty();
+        pwSink_ = now;
+        if (first) return;
+        winWhat_ = 11;
+        winChangedAt_ = NowMs();
 #endif
     }
 
@@ -858,7 +868,7 @@ private:
                 auto ready = [&] { return quit_ || has_ || restoreReq_; };
                 // 2.8.1: while something is changed, the worker looks once a second whether AIMP plays (idle restore)
                 bool idleWatch = idleOn_ && !terminating_ && !selfRestart_ && (rc.HasChanges() || aimpChangedByPlugin_);
-                int vmEvery = waitForVm_ ? 3000 : vmWatch_ ? 2000 : 0;
+                int vmEvery = waitForVm_ ? 3000 : vmWatch_ ? 2000 : (pwWatch_ && playing_) ? 3000 : 0;
                 if (!vmEvery && !idleWatch) cv_.wait(l, ready);
                 else if (!cv_.wait_for(l, std::chrono::milliseconds(idleWatch ? 1000 : vmEvery), ready)) {
                     l.unlock();
@@ -866,7 +876,8 @@ private:
                     if (vmEvery && NowMs() - lastVmCheck_ >= vmEvery - 50) {
                         lastVmCheck_ = NowMs();
                         if (waitForVm_) CheckVoicemeeterStarted();
-                        else CheckVoicemeeterChanged();
+                        else if (vmWatch_) CheckVoicemeeterChanged();
+                        else CheckPipeWireDefault();
                     }
                     continue;
                 }
@@ -1004,7 +1015,6 @@ public:
     // Main thread: restarts AIMP so the bit-perfect settings it only reads at start-up take effect
     // (Output tab -> "Restart AIMP now"). The track continues at the same position.
     void RestartForSettings() {
-#ifdef _WIN32
         tstring file;
         double pos = 0;
         if (player && player->GetState() == AIMP_PLAYER_STATE_PLAYING) {
@@ -1019,7 +1029,6 @@ public:
         auto sd = Service<IAIMPServiceShutdown>(IID_IAIMPServiceShutdown);
         if (!sd || Failed(sd->Shutdown(AIMP_SERVICE_SHUTDOWN_FLAGS_CLOSE_APP | AIMP_SERVICE_SHUTDOWN_FLAGS_NO_CONFIRM)))
             Log(AR_T("AIMP could not be closed"));
-#endif
     }
 
     // Main thread, while AIMP closes: settings AIMP only reads at start-up are written into AIMP.ini
@@ -1030,6 +1039,12 @@ public:
         auto p = bitPerfect.Pending(cfg);
         if (p.empty()) return;
         if (win::LaunchRestartHelper(0, aimpSync.profileDir + AR_T("AIMP.ini"), tstring(), false, true, BpPatchText(p), AR_T("-")))
+            Log(AR_T("Bit-perfect mode: AIMP.ini is changed after AIMP has closed"));
+#else
+        if (patchesHandedOver_ || aimpSync.profileDir.empty()) return;
+        auto p = bitPerfect.Pending(cfg);
+        if (p.empty()) return;
+        if (lnx::LaunchRestartHelper(0, aimpSync.profileDir + AR_T("AIMP.ini"), tstring(), BpPatchText(p), false))
             Log(AR_T("Bit-perfect mode: AIMP.ini is changed after AIMP has closed"));
 #endif
     }
@@ -1428,6 +1443,10 @@ public:
     }
 
     void Tick() {
+        if (restoreWhenClosed_ && !plat::LiveRate::Running() && !plat::LiveRate::PreferencesOpen()) {
+            restoreWhenClosed_ = false;
+            if (!cfg.enabled) RequestRestore();  // switched on again meanwhile: the next track decides
+        }
         if (!cfg.enabled || !player || player->GetState() != AIMP_PLAYER_STATE_PLAYING) return;
         if (handledFile_.empty() || handledSkipped_ || CurrentFile() != handledFile_) return;  // not handled (yet)
         PreSwitchCheck();
@@ -1436,14 +1455,12 @@ public:
             OutputChanged(AR_T("AIMP output ") + out);
             return;
         }
-#ifdef _WIN32
-        if (livePending_ && !win::LiveRate::Running() && !win::LiveRate::PreferencesOpen()) {
+        if (livePending_ && !plat::LiveRate::Running() && !plat::LiveRate::PreferencesOpen()) {
             livePending_ = false;
             OutputChanged(AR_T("AIMP's preferences closed"));
             return;
         }
-        if (win::LiveRate::Running()) return;  // the plugin changes AIMP's rate right now
-#endif
+        if (plat::LiveRate::Running()) return;  // the plugin changes AIMP's rate right now
         uint32_t live = aimpSync.LiveAimpRate();
         if (lastAimpRate_ && live && live != lastAimpRate_) {
             lastAimpRate_ = live;
@@ -1457,8 +1474,10 @@ public:
         winChangedAt_ = 0;
         if (at - lastApplyEnd_ < 3000) return;
         int what = winWhat_;
-        OutputChanged(what == 1 ? AR_T("Windows default device") : what == 2 ? AR_T("Windows default format")
-                                                                           : AR_T("Windows audio device added or removed"));
+        OutputChanged(what == 11 ? AR_T("PipeWire default output device")
+                      : what == 1 ? AR_T("Windows default device")
+                      : what == 2 ? AR_T("Windows default format")
+                                  : AR_T("Windows audio device added or removed"));
     }
 
     // Checks the playing track again because an output changed (at most 3 times per track: a device that

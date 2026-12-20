@@ -192,11 +192,6 @@ Teile von Gerätenamen, getrennt durch ';' (z. B. FiiO; Realtek Digital).
 Части имён устройств через ';' (например, FiiO; Realtek Digital).
 Частини назв пристроїв через ';' (наприклад, FiiO; Realtek Digital).
 
-AIMP for Linux resamples every track to its own rate (Sound Output -> Parameters). PipeWire is set to that rate ('pw-metadata clock.force-rate'), so nothing is resampled a second time. Following each track needs an AIMP restart - planned for a later version.
-AIMP für Linux rechnet jeden Titel auf seine eigene Rate um (Tonausgabe -> Parameter). PipeWire wird auf diese Rate gestellt ('pw-metadata clock.force-rate'), damit nicht ein zweites Mal umgerechnet wird. Jedem Titel zu folgen braucht einen AIMP-Neustart - für später geplant.
-AIMP для Linux пересчитывает каждый трек в свою частоту (Вывод звука -> Параметры). PipeWire ставится на ту же частоту ('pw-metadata clock.force-rate'), поэтому второго пересчёта нет. Следование за треком требует перезапуска AIMP - запланировано.
-AIMP для Linux перераховує кожен трек у свою частоту (Виведення звуку -> Параметри). PipeWire ставиться на ту саму частоту ('pw-metadata clock.force-rate'), тому другого перерахунку немає. Слідування за треком потребує перезапуску AIMP - заплановано.
-
 Bit-perfect mode (switch off AIMP's sound processing)
 Bitgenau-Modus (AIMPs Klangbearbeitung abschalten)
 Режим bit-perfect (отключить обработку звука AIMP)
@@ -232,11 +227,6 @@ Wirkt nur, solange Prevent Resampling aktiviert ist (Reiter Allgemein).
 Работает, только когда Prevent Resampling включён (вкладка «Общие»).
 Працює, лише коли Prevent Resampling увімкнено (вкладка «Загальні»).
 
-Please switch off in AIMP's sound effects: %1.
-Bitte in AIMPs Klangeffekten abschalten: %1.
-Отключите в звуковых эффектах AIMP: %1.
-Вимкніть у звукових ефектах AIMP: %1.
-
 ReplayGain
 ReplayGain
 ReplayGain
@@ -262,20 +252,10 @@ Voicemeeter: Für 100 % bitgenaue Ausgabe dort keinen Equalizer und keine andere
 Voicemeeter: для 100 % bit-perfect не используйте его эквалайзер и другие эффекты на шине, фейдер держите на 0 дБ.
 Voicemeeter: для 100 % bit-perfect не використовуйте його еквалайзер та інші ефекти на шині, фейдер тримайте на 0 дБ.
 
-Automatic (PipeWire if available)
-Automatisch (PipeWire bevorzugt)
-Автоматически (PipeWire, если есть)
-Автоматично (PipeWire, якщо є)
-
 PipeWire (clock.force-rate)
 PipeWire (clock.force-rate)
 PipeWire (clock.force-rate)
 PipeWire (clock.force-rate)
-
-ALSA direct (nothing to switch)
-ALSA direkt (nichts umzuschalten)
-ALSA напрямую (нечего переключать)
-ALSA напряму (нічого перемикати)
 
 # --- ASIO / Exclusive
 
@@ -894,11 +874,6 @@ Höhere Raten werden innerhalb ihrer Familie gesenkt: 192 → 96, 176,4 → 88,2
 Более высокие частоты понижаются в пределах своего семейства: 192 → 96, 176,4 → 88,2 кГц (AIMP пересчитывает их).
 Вищі частоти знижуються в межах своєї родини: 192 → 96, 176,4 → 88,2 кГц (AIMP перераховує їх).
 
-AIMP for Linux plays every track at its own rate (Output tab) - this setting has no effect there.
-AIMP für Linux spielt jeden Titel mit seiner eigenen Rate (Tab Ausgabe) – dort hat diese Einstellung keine Wirkung.
-AIMP для Linux воспроизводит каждый трек со своей частотой (вкладка «Вывод») – там эта настройка не действует.
-AIMP для Linux відтворює кожен трек зі своєю частотою (вкладка «Вихід») – там це налаштування не діє.
-
 Do not switch for lossy formats (MP3, AAC, Ogg Vorbis, Opus …)
 Nicht umschalten bei verlustbehafteten Formaten (MP3, AAC, Opus …)
 Не переключать для форматов с потерями (MP3, AAC, Ogg Vorbis, Opus …)
@@ -1392,3 +1367,150 @@ enhancer
 Enhancer
 энхансер
 енхансер
+
+# --- 2.9.0: Linux
+Warning: only use this plugin while you are listening to music and nothing else. It changes the sample rate of AIMP and your sound server (PipeWire) with every track. If other applications play sound at the same time (games, videos, calls), disable the plugin and let PipeWire/AIMP resample instead.
+Achtung: Nutze das Plugin nur, wenn du ausschließlich Musik hörst. Es ändert bei jedem Titel die Abtastrate von AIMP und deinem Soundserver (PipeWire). Spielen andere Programme gleichzeitig Ton ab (Spiele, Videos, Anrufe), deaktiviere das Plugin und lass PipeWire/AIMP umrechnen.
+Внимание: используйте плагин, только когда слушаете музыку и ничего больше. Он меняет частоту AIMP и звукового сервера (PipeWire) с каждым треком. Если другие программы одновременно воспроизводят звук (игры, видео, звонки), отключите плагин.
+Увага: використовуйте плагін, лише коли слухаєте музику й нічого більше. Він змінює частоту AIMP і звукового сервера (PipeWire) з кожним треком. Якщо інші програми одночасно відтворюють звук (ігри, відео, дзвінки), вимкніть плагін.
+
+PipeWire: the plugin sets PipeWire to the track's rate (clock.force-rate), so it does not resample. ALSA direct: AIMP opens the sound card itself (hw:). PulseAudio only follows with avoid-resampling = yes in daemon.conf. AIMP's own rate: AIMP rate tab.
+PipeWire: Das Plugin stellt PipeWire auf die Rate des Titels (clock.force-rate), damit nicht umgerechnet wird. ALSA direkt: AIMP öffnet die Soundkarte selbst (hw:). PulseAudio folgt nur mit avoid-resampling = yes in daemon.conf. AIMPs eigene Rate: Tab AIMP-Rate.
+PipeWire: плагин ставит PipeWire на частоту трека (clock.force-rate), поэтому он не пересчитывает. ALSA напрямую: AIMP сам открывает звуковую карту (hw:). PulseAudio следует только с avoid-resampling = yes в daemon.conf. Частота AIMP: вкладка «Частота AIMP».
+PipeWire: плагін ставить PipeWire на частоту треку (clock.force-rate), тому він не перераховує. ALSA напряму: AIMP сам відкриває звукову карту (hw:). PulseAudio слідує лише з avoid-resampling = yes у daemon.conf. Частота AIMP: вкладка «Частота AIMP».
+
+AIMP rate
+AIMP-Rate
+Частота AIMP
+Частота AIMP
+
+AIMP for Linux plays every track with its own fixed rate (Preferences → Sound Output). The plugin changes it for every track without restarting AIMP: first PipeWire, then AIMP's rate – invisibly in the background – and then it checks the result. While AIMP's preferences are open, it waits until you close them.
+AIMP für Linux spielt jeden Titel mit einer eigenen festen Rate (Einstellungen → Tonausgabe). Das Plugin stellt sie für jeden Titel ohne AIMP-Neustart um: zuerst PipeWire, dann AIMPs Rate – unsichtbar im Hintergrund – und prüft danach das Ergebnis. Solange AIMPs Einstellungen offen sind, wartet es, bis du sie schließt.
+AIMP для Linux играет каждый трек со своей фиксированной частотой (Настройки → Вывод звука). Плагин меняет её для каждого трека без перезапуска AIMP: сначала PipeWire, затем частоту AIMP – незаметно в фоне – и проверяет результат. Пока настройки AIMP открыты, он ждёт, пока вы их закроете.
+AIMP для Linux грає кожен трек зі своєю фіксованою частотою (Налаштування → Виведення звуку). Плагін змінює її для кожного треку без перезапуску AIMP: спочатку PipeWire, потім частоту AIMP – непомітно у фоні – і перевіряє результат. Поки налаштування AIMP відкриті, він чекає, доки ви їх закриєте.
+
+ALSA direct (sound card, hw:)
+ALSA direkt (Soundkarte, hw:)
+ALSA напрямую (звуковая карта, hw:)
+ALSA напряму (звукова карта, hw:)
+
+When nothing plays for this long (stopped or paused), AIMP and PipeWire go back to the rates they had before the plugin changed them. The next track switches again.
+Läuft so lange nichts (gestoppt oder pausiert), kehren AIMP und PipeWire zu den Raten zurück, die sie hatten, bevor das Plugin sie geändert hat. Der nächste Titel schaltet wieder um.
+Если столько времени ничего не играет (остановлено или на паузе), AIMP и PipeWire возвращаются к частотам, которые были до изменений плагина. Следующий трек снова переключает.
+Якщо стільки часу нічого не грає (зупинено або на паузі), AIMP і PipeWire повертаються до частот, які були до змін плагіна. Наступний трек знову перемикає.
+
+Stream volume
+Stream-Lautstärke
+Громкость потока
+Гучність потоку
+
+Device volume
+Gerätelautstärke
+Громкость устройства
+Гучність пристрою
+
+device volume %1 %
+Gerätelautstärke %1 %
+громкость устройства %1 %
+гучність пристрою %1 %
+
+Bluetooth
+Bluetooth
+Bluetooth
+Bluetooth
+
+Bluetooth compresses the sound again
+Bluetooth komprimiert den Ton erneut
+Bluetooth снова сжимает звук
+Bluetooth знову стискає звук
+
+compresses the sound again (codec)
+komprimiert den Ton erneut (Codec)
+снова сжимает звук (кодек)
+знову стискає звук (кодек)
+
+Sound card
+Soundkarte
+Звуковая карта
+Звукова карта
+
+PulseAudio
+PulseAudio
+PulseAudio
+PulseAudio
+
+PulseAudio's settings could not be read.
+Die Einstellungen von PulseAudio konnten nicht gelesen werden.
+Не удалось прочитать настройки PulseAudio.
+Не вдалося прочитати налаштування PulseAudio.
+
+Set avoid-resampling = yes in /etc/pulse/daemon.conf so it follows AIMP's rate.
+Setze avoid-resampling = yes in /etc/pulse/daemon.conf, damit es AIMPs Rate folgt.
+Укажите avoid-resampling = yes в /etc/pulse/daemon.conf, чтобы он следовал частоте AIMP.
+Вкажіть avoid-resampling = yes у /etc/pulse/daemon.conf, щоб він слідував частоті AIMP.
+
+avoid-resampling = yes: follows AIMP's rate.
+avoid-resampling = yes: folgt AIMPs Rate.
+avoid-resampling = yes: следует частоте AIMP.
+avoid-resampling = yes: слідує частоті AIMP.
+
+No sound server in between - nothing is mixed or resampled.
+Kein Soundserver dazwischen – nichts wird gemischt oder umgerechnet.
+Звукового сервера между ними нет – ничего не смешивается и не пересчитывается.
+Звукового сервера між ними немає – нічого не змішується й не перераховується.
+
+# --- 2.9.0: Pulsemeeter and virtual devices on Linux (audio chain)
+Pulsemeeter
+Pulsemeeter
+Pulsemeeter
+Pulsemeeter
+
+Virtual devices
+Virtuelle Geräte
+Виртуальные устройства
+Віртуальні пристрої
+
+Virtual device
+Virtuelles Gerät
+Виртуальное устройство
+Віртуальний пристрій
+
+Virtual input
+Virtueller Eingang
+Виртуальный вход
+Віртуальний вхід
+
+Then
+Danach
+Затем
+Потім
+
+Route volume
+Lautstärke der Route
+Громкость маршрута
+Гучність маршруту
+
+Plays to
+Spielt auf
+Выводит на
+Виводить на
+
+(and %1 more)
+(und %1 weitere)
+(и ещё %1)
+(і ще %1)
+
+Runs in PipeWire's graph at %1 - no resampling.
+Läuft in PipeWires Graph mit %1 – keine Umrechnung.
+Работает в графе PipeWire на %1 – без пересчёта.
+Працює в графі PipeWire на %1 – без перерахунку.
+
+Leave equalizer and effects off (not checked).
+Equalizer und Effekte aus lassen (nicht geprüft).
+Эквалайзер и эффекты оставьте выключенными (не проверяется).
+Еквалайзер і ефекти залиште вимкненими (не перевіряється).
+
+Not involved: AIMP does not play into Pulsemeeter.
+Nicht beteiligt: AIMP spielt nicht in Pulsemeeter.
+Не участвует: AIMP не выводит звук в Pulsemeeter.
+Не бере участі: AIMP не виводить звук у Pulsemeeter.

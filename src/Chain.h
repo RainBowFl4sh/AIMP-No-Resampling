@@ -53,6 +53,25 @@ struct ChainInput {
     bool vm = false;                       // AIMP plays into Voicemeeter
     bool vmInstalled = false;              // Voicemeeter is installed (shown as "not involved" otherwise)
     uint32_t vmRate = 0;
+    // Linux (2.9): what is behind AIMP, read from PipeWire, PulseAudio and the kernel (linux/Sound.h)
+    bool lxKnown = false;                  // PipeWire's state could be read
+    uint32_t lxGraph = 0;                  // PipeWire's graph rate
+    bool lxForced = false;                 // ... forced by the plugin (clock.force-rate)
+    int lxStreamVolume = -1, lxDevVolume = -1;  // AIMP's stream / the device's software volume in PipeWire, %
+    bool lxStreamMuted = false, lxDevMuted = false, lxBluetooth = false;
+    bool lxPulseKnown = false, lxPulseAvoid = false;
+    uint32_t lxPulseRate = 0;
+    uint32_t lxHwRate = 0;                 // the sound card's real rate (kernel), 0 = not known
+    // Linux (2.9): virtual devices between AIMP and the device - Pulsemeeter (the Linux counterpart of
+    // Voicemeeter) or routes made by hand; they run in PipeWire's graph, so only their volume matters
+    struct LxHop {
+        tstring name;
+        int volume = -1, routeVolume = -1;  // %, -1 = unknown / none
+        bool muted = false, pulsemeeter = false;
+    };
+    std::vector<LxHop> lxVia;
+    int lxMoreOutputs = 0;
+    bool lxPmInstalled = false;            // Pulsemeeter is set up (shown as "not involved" otherwise)
     // the device that is heard
     tstring endDevice;
     uint32_t endBits = 0;
@@ -103,7 +122,8 @@ inline tstring ChainOutputType(OutputMode m) {
         case OutputMode::Asio: return AR_T("ASIO");
         case OutputMode::DirectSound: return AR_T("DirectSound");
         case OutputMode::PipeWire: return AR_T("PipeWire");
-        case OutputMode::Direct: return AR_T("ALSA");
+        case OutputMode::Direct: return AR_T("ALSA direct (hw:)");
+        case OutputMode::PulseAudio: return AR_T("PulseAudio");
         default: return tstring();
     }
 }
@@ -287,19 +307,116 @@ inline ChainView BuildChain(const ChainInput& in) {
         add(ChainIcon::System, "Windows", {row(nullptr, Tr("Not involved: AIMP opens the device itself (exclusive / ASIO)."))}, OK);
     } else if (in.mode == OutputMode::PipeWire) {
         std::vector<ChainRow> r;
-        if (in.deviceRate) r.push_back(row("Graph rate", Khz(in.deviceRate) + AR_T(" (clock.force-rate)")));
-        if (in.playing && in.deviceRate && out && in.deviceRate != out) {
-            tstring rr = Trf("resamples %1 → %2", {Khz(out), Khz(in.deviceRate)});
-            resample.push_back(AR_T("PipeWire ") + rr);
-            r.push_back(row("Resampling", Khz(out) + AR_T(" → ") + Khz(in.deviceRate), BAD));
+        std::vector<tstring> issues, hints;
+        uint32_t graph = in.lxGraph ? in.lxGraph : in.deviceRate;
+        if (graph) r.push_back(row("Graph rate", Khz(graph) + (in.lxForced || (!in.lxKnown && in.deviceRate) ? AR_T(" (clock.force-rate)") : AR_T(""))));
+        if (in.playing && graph && out && graph != out) {
+            resample.push_back(AR_T("PipeWire ") + Trf("resamples %1 → %2", {Khz(out), Khz(graph)}));
+            r.push_back(row("Resampling", Khz(out) + AR_T(" → ") + Khz(graph), BAD));
         } else {
-            r.push_back(row(nullptr, in.deviceRate ? Trf("Runs at %1 like AIMP - no second resampling.", {Khz(in.deviceRate)})
-                                                   : Tr("Rate not set yet."), in.deviceRate ? OK : INFO));
+            r.push_back(row(nullptr, graph ? Trf("Runs at %1 like AIMP - no second resampling.", {Khz(graph)}) : Tr("Rate not set yet."),
+                            graph ? OK : INFO));
         }
-        if (in.deviceRate) endRate = in.deviceRate;
+        if (in.lxStreamVolume >= 0 && in.lxStreamVolume < 100) {
+            issues.push_back(Trf("volume %1 %", {Num(in.lxStreamVolume)}));
+            r.push_back(row("Stream volume", Num(in.lxStreamVolume) + AR_T(" % (") + Tr("changes the samples") + AR_T(")"), BAD));
+        } else if (in.lxStreamVolume >= 0) {
+            r.push_back(row("Stream volume", Tr("100 % (unchanged)")));
+        }
+        if (in.lxDevVolume >= 0 && in.lxDevVolume < 100) {
+            issues.push_back(Trf("device volume %1 %", {Num(in.lxDevVolume)}));
+            r.push_back(row("Device volume", Num(in.lxDevVolume) + AR_T(" % (") + Tr("changes the samples") + AR_T(")"), BAD));
+        } else if (in.lxDevVolume >= 0) {
+            r.push_back(row("Device volume", Tr("100 % (unchanged)")));
+        }
+        if (in.lxStreamMuted || in.lxDevMuted) {
+            hints.push_back(Tr("muted"));
+            r.push_back(row("Volume", Tr("muted"), WARN));
+        }
+        if (in.lxBluetooth) {
+            issues.push_back(Tr("Bluetooth compresses the sound again"));
+            r.push_back(row("Bluetooth", Tr("compresses the sound again (codec)"), BAD));
+        }
+        if (graph) endRate = graph;
+        // the sound card itself: PipeWire converts once more if it runs at another rate (e.g. a rate it does not offer)
+        if (in.playing && in.lxHwRate && graph && in.lxHwRate != graph) {
+            resample.push_back(AR_T("PipeWire ") + Trf("resamples %1 → %2", {Khz(graph), Khz(in.lxHwRate)}));
+            r.push_back(row("Sound card", Khz(graph) + AR_T(" → ") + Khz(in.lxHwRate), BAD));
+        }
+        if (in.lxHwRate) endRate = in.lxHwRate;
+        for (auto& b : issues) bad.push_back(AR_T("PipeWire ") + b);
+        for (auto& h : hints) warn.push_back(AR_T("PipeWire: ") + h);
         add(ChainIcon::System, "PipeWire", r, ChainWorst(r));
+    } else if (in.mode == OutputMode::PulseAudio) {
+        std::vector<ChainRow> r;
+        if (!in.lxPulseKnown) {
+            r.push_back(row(nullptr, Tr("PulseAudio's settings could not be read."), INFO));
+        } else {
+            uint32_t pa = in.lxPulseAvoid ? out : in.lxPulseRate;
+            if (in.lxPulseRate) r.push_back(row("Sample rate", Khz(in.lxPulseRate) + AR_T(" (default-sample-rate)")));
+            if (in.playing && !in.lxPulseAvoid && pa && out && pa != out) {
+                resample.push_back(AR_T("PulseAudio ") + Trf("resamples %1 → %2", {Khz(out), Khz(pa)}));
+                r.push_back(row("Resampling", Khz(out) + AR_T(" → ") + Khz(pa), BAD));
+                r.push_back(row(nullptr, Tr("Set avoid-resampling = yes in /etc/pulse/daemon.conf so it follows AIMP's rate."), INFO));
+            } else if (in.lxPulseAvoid) {
+                r.push_back(row(nullptr, Tr("avoid-resampling = yes: follows AIMP's rate."), OK));
+            }
+            if (pa) endRate = pa;
+        }
+        if (in.playing && in.lxHwRate && endRate && in.lxHwRate != endRate) {
+            resample.push_back(AR_T("PulseAudio ") + Trf("resamples %1 → %2", {Khz(endRate), Khz(in.lxHwRate)}));
+            r.push_back(row("Sound card", Khz(endRate) + AR_T(" → ") + Khz(in.lxHwRate), BAD));
+        }
+        if (in.lxHwRate) endRate = in.lxHwRate;
+        add(ChainIcon::System, "PulseAudio", r, in.lxPulseKnown ? ChainWorst(r) : INFO);
     } else {
-        add(ChainIcon::System, "ALSA", {row(nullptr, Tr("ALSA direct: AIMP opens the device itself."))}, OK);
+        std::vector<ChainRow> r;
+        r.push_back(row(nullptr, Tr("ALSA direct: AIMP opens the device itself.")));
+        if (in.playing && in.lxHwRate && out && in.lxHwRate != out) {  // plughw: ALSA converts
+            resample.push_back(AR_T("ALSA ") + Trf("resamples %1 → %2", {Khz(out), Khz(in.lxHwRate)}));
+            r.push_back(row("Resampling", Khz(out) + AR_T(" → ") + Khz(in.lxHwRate), BAD));
+        } else {
+            r.push_back(row(nullptr, Tr("No sound server in between - nothing is mixed or resampled.")));
+        }
+        if (in.lxHwRate) endRate = in.lxHwRate;
+        add(ChainIcon::System, "ALSA", r, ChainWorst(r));
+    }
+
+    // Linux: Pulsemeeter / virtual devices behind PipeWire
+    if (!ChainOnWindows() && in.mode == OutputMode::PipeWire && !in.lxVia.empty()) {
+        bool pm = false;
+        for (auto& h : in.lxVia) pm |= h.pulsemeeter;
+        const tstring who = pm ? tstring(AR_T("Pulsemeeter")) : Tr("Virtual device");
+        std::vector<ChainRow> r;
+        bool muted = false;
+        for (size_t i = 0; i < in.lxVia.size(); i++) {
+            const auto& h = in.lxVia[i];
+            r.push_back(row(i == 0 ? (h.pulsemeeter ? "Virtual input" : "Virtual device") : "Then", h.name));
+            if (h.volume >= 0 && h.volume < 100) {
+                bad.push_back(who + AR_T(" ") + Trf("volume %1 %", {Num(h.volume)}));
+                r.push_back(row("Volume", Num(h.volume) + AR_T(" % (") + Tr("changes the samples") + AR_T(")"), BAD));
+            } else if (h.volume >= 0) {
+                r.push_back(row("Volume", Tr("100 % (unchanged)")));
+            }
+            if (h.routeVolume >= 0 && h.routeVolume < 100) {
+                bad.push_back(who + AR_T(" ") + Trf("volume %1 %", {Num(h.routeVolume)}));
+                r.push_back(row("Route volume", Num(h.routeVolume) + AR_T(" % (") + Tr("changes the samples") + AR_T(")"), BAD));
+            }
+            muted |= h.muted;
+        }
+        if (muted) {
+            warn.push_back(who + AR_T(": ") + Tr("muted"));
+            r.push_back(row("Volume", Tr("muted"), WARN));
+        }
+        tstring to = in.endDevice.empty() ? Tr("unknown device") : in.endDevice;
+        if (in.lxMoreOutputs > 0) to += AR_T(" ") + Trf("(and %1 more)", {Num(in.lxMoreOutputs)});
+        r.push_back(row("Plays to", to));
+        r.push_back(row(nullptr, endRate ? Trf("Runs in PipeWire's graph at %1 - no resampling.", {Khz(endRate)}) : Tr("Rate not set yet."),
+                        endRate ? OK : INFO));
+        if (pm) r.push_back(row(nullptr, Tr("Leave equalizer and effects off (not checked)."), INFO));
+        add(ChainIcon::Voicemeeter, pm ? "Pulsemeeter" : "Virtual devices", r, ChainWorst(r));
+    } else if (!ChainOnWindows() && in.lxPmInstalled) {
+        add(ChainIcon::Voicemeeter, "Pulsemeeter", {row(nullptr, Tr("Not involved: AIMP does not play into Pulsemeeter."))}, OK);
     }
 
     if (in.vm) {

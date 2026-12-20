@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.19)  # 3.19: file(ARCHIVE_CREATE ... COMPRESSION_LEVEL)
-project(PreventResampling VERSION 2.8.1 LANGUAGES CXX)
+project(PreventResampling VERSION 2.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -101,7 +101,9 @@ else()
   target_include_directories(PreventResampling PRIVATE ${CAIRO_INCLUDE_DIRS})
   target_compile_options(PreventResampling PRIVATE -Wall -Wno-unknown-pragmas -Wno-attributes)
   target_link_libraries(PreventResampling PRIVATE Threads::Threads ${CMAKE_DL_LIBS} ${CAIRO_LIBRARIES})
-  target_link_options(PreventResampling PRIVATE -Wl,--no-undefined -Wl,-z,defs -s)
+  # Full RELRO (-z relro -z now): the dynamic links are resolved at load time and then made read-only, as the
+  # hardening of Linux distributions expects (Arch namcap: "lacks FULL RELRO"); GCC/ld only sets -z relro by default
+  target_link_options(PreventResampling PRIVATE -Wl,--no-undefined -Wl,-z,defs -Wl,-z,relro -Wl,-z,now -s)
 endif()
 # Smaller plugin files (like the AIMP RP plugin): optimise for size and drop unused code and type information.
 # The plugin is not speed critical; it uses no RTTI (exceptions stay: std::stol in the statistics)
