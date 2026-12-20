@@ -671,7 +671,7 @@ public:
         Link(st, "Open folder", FolderUrl(Ini::Get().Path()), 366, y + 4, 99);                             y += 33;
         // Timing after a switch (moved here from the General tab in 2.7.0)
         cbAutoTiming_ = Check(st, "Automatic timing based on your hardware", 10, y, 455);                    y += 22;
-        Label(st, Tx([this] { return DetectedText(); }), 28, y, 437, 34);                                    y += 38;
+        Label(st, Tx([this] { return DetectedText(); }), 28, y, 437, 48);                                    y += 52;
         Label(st, "Settle time without automatic timing (ms):", 10, y + 3, 295);
         spSettle_ = Make<IAIMPUISpinEdit>(st, IID_IAIMPUISpinEdit, 315, y, 150, kRowH);
         if (spSettle_) {
