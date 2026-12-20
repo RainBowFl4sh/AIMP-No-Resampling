@@ -112,6 +112,8 @@ jobs:
             name=${p%%:*}; file=${p#*:}
             rm -rf zipstage && mkdir -p zipstage/PreventResampling
             cp "dist/$file" zipstage/PreventResampling/
+            # the MIT license in every download (CRLF for Notepad on Windows)
+            sed 's/\r*$/\r/' LICENSE > zipstage/PreventResampling/LICENSE.txt
             (cd zipstage && zip -qr ../pkg/PreventResampling-$VERSION-$name.zip PreventResampling)
           done
           # release notes = the section of this version in CHANGELOG.md, with the downloads, the PayPal line and
@@ -129,25 +131,3 @@ jobs:
           name: PreventResampling-aimppack
           path: pkg
           if-no-files-found: error
-
-  # Pushing a tag "v<version>" publishes a GitHub release with the .aimppack - the plugin's update
-  # check (About tab) finds it there. GitHub adds the SHA-256 digest of every asset automatically.
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows-msvc, linux-and-package]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: PreventResampling-aimppack
-          path: pkg
-      - uses: softprops/action-gh-release@v2
-        with:
-          name: Prevent Resampling ${{ github.ref_name }}
-          body_path: pkg/notes.md
-          files: |
-            pkg/*.aimppack
-            pkg/*.aimppack.sha256
-            pkg/*.zip
