@@ -92,7 +92,9 @@ private:
     // Protection against endless loops if a device ignores the switch
     tstring lastFile_;
     uint32_t lastRate_ = 0;
+    uint32_t lastLiveTarget_ = 0;
     int64_t lastTime_ = 0;
+    std::atomic<bool> configDirty_{false};  // settings changed on main thread: re-evaluate same track once
     tstring restartFile_;  // main thread only: file the plugin is restarting right now
     bool patchesHandedOver_ = false;  // main thread: a restart helper writes the bit-perfect values
     bool resumed_ = false;
@@ -117,6 +119,8 @@ private:
     uint32_t vmRate_ = 0;
     // 2.8: AIMP's rate list per AIMP output, as read from its preferences (worker only)
     std::map<tstring, std::vector<uint32_t>> aimpLists_;
+    // 2.9.1: whether AIMP's preferences dropdown offers "Auto *" for that output (AIMP 6.00 RC 2+)
+    std::map<tstring, bool> aimpHasAuto_;
     std::atomic<bool> livePending_{false};  // AIMP's preferences were open: switch when they are closed (Tick)
     int liveFailures_ = 0;  // worker: changes in a row where AIMP's preferences could not be used (3 = given up)
     // 2.8.1: timing line of a switch that restarts playback; finished and written when AIMP reports the track
@@ -269,6 +273,7 @@ private:
         int64_t handleStart = NowMs();
         waitForVm_ = false;
         vmWatch_ = false;
+        if (configDirty_.exchange(false)) lastFile_.clear();
         if (j.outputChange) {
             lastFile_.clear();  // the situation changed: switching again is not "without effect"
             rc.ResyncVoicemeeter();
@@ -282,16 +287,28 @@ private:
         rc.SetConfig(j.cfg, tm);
         OutputMode mode = rc.Resolve(j.track.aimpOutput);
 
-        // Which rate does AIMP itself play with? (AIMPSoundOut\DeviceFreq)
-        uint32_t aimpRate = 0;
-        OnMain([this, &aimpRate] { lastAimpRate_ = aimpRate = aimpSync.AimpRate(); }, true);
+        // Which rate does AIMP itself play with? (AIMPSoundOut\DeviceFreq; kAimpAutoRate = AIMP 6.00 RC 2+ "Auto *")
+        uint32_t aimpRate = 0, actualAimpRate = 0;
+        OnMain([this, &aimpRate, &actualAimpRate] {
+            lastAimpRate_ = aimpRate = aimpSync.AimpRate();
+            if (aimpRate == kAimpAutoRate) actualAimpRate = ActualAimpOutputRate(player.Get());
+        }, true);
         if (!aimpStartRate_) aimpStartRate_ = aimpRate;  // before the plugin changes it (idle restore)
         idleSince_ = 0;
+        bool aimpIsAuto = aimpRate == kAimpAutoRate;
 
-        // ASIO / WASAPI exclusive / DirectSound: AIMP plays with its own fixed rate there. Since 2.8 the
-        // plugin changes that rate on the fly (win/LiveRate.h): devices first (Voicemeeter, DirectSound's
-        // device), then AIMP, then AIMP's setting is checked. The legacy option restarts AIMP instead.
-        // Where AIMP's rate cannot change, the devices stay at AIMP's rate so the pitch is always right.
+        // ASIO / WASAPI exclusive / DirectSound / Linux: AIMP plays with its own fixed rate there (or "Auto *"
+        // in AIMP 6.00 RC 2+ for exclusive / ALSA direct outputs). Since 2.8 the plugin changes that rate on the
+        // fly (win/LiveRate.h, linux/LiveRate.h): devices first (Voicemeeter, DirectSound's device), then AIMP,
+        // then AIMP's setting is checked. The legacy option restarts AIMP instead.
+        // 2.9.1: on AIMP 6.00 RC 2+ (build >= 3100), WASAPI Exclusive, ASIO (Windows) and ALSA direct (Linux)
+        // switch AIMP once to its native "Auto *" mode whenever no plugin override applies to the current track
+        // (including Voicemeeter outputs: Voicemeeter's engine and Windows devices are still switched by the
+        // plugin as usual, and AIMP reopens on "Auto *" at the new rate without reopening AIMP's preferences).
+        // If a maximum sample rate is set, tracks within the limit still use AIMP's "Auto *", while tracks above
+        // the limit temporarily override "Auto *" to the best integer-ratio rate <= MaxRate (e.g. 192 -> 96 kHz,
+        // 176.4 -> 88.2 kHz) and return to "Auto *" on the next in-limit track. Background actions (Voicemeeter,
+        // extra devices, bit-perfect, audio chain) still run as usual.
         bool restartOutput = NeedsAimpRestart(mode);
         bool canRestart = restartOutput && j.cfg.legacyRestart && aimpRate;
         bool live = restartOutput && !canRestart && aimpRate;
@@ -303,7 +320,8 @@ private:
         if (live) OnMain([&supported] { supported = lnx::LiveRate::Supported(); }, true);
         if (live && !supported) {
             live = false;
-            note = tstring(AR_T("AIMP's rate cannot be changed in this AIMP - devices stay at AIMP's rate (")) + Khz(aimpRate) + AR_T(")");
+            note = tstring(AR_T("AIMP's rate cannot be changed in this AIMP - devices stay at AIMP's rate (")) +
+                   AimpRateLabel(aimpRate, actualAimpRate) + AR_T(")");
         }
 #endif
         bool passive = restartOutput && !canRestart && !live;
@@ -315,11 +333,12 @@ private:
                 passive = true;
                 livePending_ = true;
                 note = tstring(AR_T("AIMP's preferences are open - AIMP's rate follows when they are closed; devices stay at AIMP's rate (")) +
-                       Khz(aimpRate) + AR_T(")");
+                       AimpRateLabel(aimpRate, actualAimpRate) + AR_T(")");
             } else if (liveFailures_ >= 3) {  // this AIMP's preferences cannot be used (see the log)
                 live = false;
                 passive = true;
-                note = tstring(AR_T("AIMP's rate cannot be changed in this AIMP - devices stay at AIMP's rate (")) + Khz(aimpRate) + AR_T(")");
+                note = tstring(AR_T("AIMP's rate cannot be changed in this AIMP - devices stay at AIMP's rate (")) +
+                       AimpRateLabel(aimpRate, actualAimpRate) + AR_T(")");
             }
         }
         if (passive) {
@@ -334,12 +353,14 @@ private:
                         AR_T(" | AIMP's output rate unknown - nothing changed"));
                 return;
             }
-            t.rate = aimpRate;
+            // Never set t.rate to sentinel kAimpAutoRate (1): in AIMP Auto mode AIMP follows the track itself
+            if (!aimpIsAuto) t.rate = aimpRate;
+            else if (actualAimpRate) t.rate = actualAimpRate;
         }
         // Highest rate (General tab): 192 -> 96, 176.4 -> 88.2 kHz etc.; AIMP resamples the track then.
         // Only where the plugin follows the track: AIMP's own fixed rate where it cannot change (preferences
         // open, Linux) is AIMP's setting, and the devices behind AIMP must keep running at it.
-        bool followsTrack = !passive;
+        bool followsTrack = !passive || aimpIsAuto;
         uint32_t unlimited = t.rate, limited = followsTrack ? LimitRate(t.rate, j.cfg.maxRate) : t.rate;
         if (limited != t.rate) {
             note += tstring(note.empty() ? AR_T("") : AR_T("; ")) + AR_T("limited to ") + Khz(limited) + AR_T(" (highest rate setting)");
@@ -349,24 +370,65 @@ private:
         Decision d = rc.Prepare(t);
         std::vector<uint32_t> liveWanted;
         uint32_t liveTarget = 0;
+        // 2.9.1: use AIMP 6.00 RC 2+ native "Auto *" for WASAPI Exclusive, ASIO (Windows) and ALSA Direct (Linux)
+        // whenever no plugin rule overrides the current track. Voicemeeter's engine and Windows devices still switch
+        // normally via rc.Apply(d). If MaxRate is set, tracks within the limit still use AIMP's native "Auto *";
+        // tracks above MaxRate (or promoted to another rate by allowMultiples) temporarily override "Auto *" to
+        // the exact target rate (e.g. 192 -> 96 kHz, 176.4 -> 88.2 kHz) and return to "Auto *" on the next normal
+        // track. AIMP 4/5/6 Beta 1-8 have supportsAuto == false and stay 100% plugin-controlled.
+        bool nativeAutoMode =
+#ifdef _WIN32
+            mode == OutputMode::Exclusive || mode == OutputMode::Asio;
+#else
+            mode == OutputMode::Direct;
+#endif
+        bool asioForced = false;
+#ifdef _WIN32
+        asioForced = d.asioDirect;
+#endif
+        bool rateLimited = limited != unlimited;
+        bool rateAdjusted = !rateLimited && d.rate && d.rate != unlimited;
+        bool noPluginOverride = !j.cfg.legacyDirectRate && !rateLimited && !rateAdjusted && !asioForced &&
+                                !j.cfg.skipLossy && j.cfg.skipList.empty();
+        bool knownNoAuto = aimpHasAuto_.count(j.track.aimpOutput) && !aimpHasAuto_[j.track.aimpOutput];
+        bool useNativeAuto = live && aimpSync.supportsAuto && nativeAutoMode && noPluginOverride && !knownNoAuto;
+        tstring autoBypassWhy;
+        if (live && aimpSync.supportsAuto && nativeAutoMode && !useNativeAuto) {
+            if (j.cfg.legacyDirectRate) autoBypassWhy = AR_T("legacy direct rate option");
+            else if (rateLimited) autoBypassWhy = AR_T("track above highest rate limit");
+            else if (rateAdjusted) autoBypassWhy = AR_T("output uses ") + Khz(d.rate) + AR_T(" instead of ") + Khz(unlimited);
+            else if (asioForced) autoBypassWhy = AR_T("ASIO force option");
+            else if (j.cfg.skipLossy) autoBypassWhy = AR_T("skip lossy formats enabled");
+            else if (!j.cfg.skipList.empty()) autoBypassWhy = AR_T("exception list configured");
+            else if (knownNoAuto) autoBypassWhy = AR_T("AIMP dropdown has no Auto entry");
+        }
+
         // The rates AIMP should take; if AIMP's list for this output is known and offers none of them, AIMP
         // keeps its rate and the devices follow AIMP instead
         if (live && d.rate) {
             liveWanted = rc.LiveRates(d, t.rate);
-            auto known = aimpLists_.find(j.track.aimpOutput);
-            if (known != aimpLists_.end()) {
-                for (uint32_t w : liveWanted)
-                    if (std::find(known->second.begin(), known->second.end(), w) != known->second.end()) { liveTarget = w; break; }
-                if (!liveTarget) {
-                    live = false;
-                    passive = true;
-                    note = tstring(AR_T("AIMP does not offer ")) + Khz(liveWanted.empty() ? t.rate : liveWanted[0]) +
-                           AR_T(" for this output - devices stay at AIMP's rate (") + Khz(aimpRate) + AR_T(")");
-                    t.rate = aimpRate;
-                    d = rc.Prepare(t);
+            if (useNativeAuto) {
+                // Prefer "Auto *" (kAimpAutoRate); keep the fixed rates behind it as an automatic fallback
+                // in case this output does not actually offer "Auto *" in its dropdown
+                liveWanted.insert(liveWanted.begin(), kAimpAutoRate);
+                liveTarget = kAimpAutoRate;
+            } else {
+                auto known = aimpLists_.find(j.track.aimpOutput);
+                if (known != aimpLists_.end()) {
+                    for (uint32_t w : liveWanted)
+                        if (std::find(known->second.begin(), known->second.end(), w) != known->second.end()) { liveTarget = w; break; }
+                    if (!liveTarget) {
+                        live = false;
+                        passive = true;
+                        note = tstring(AR_T("AIMP does not offer ")) + Khz(liveWanted.empty() ? t.rate : liveWanted[0]) +
+                               AR_T(" for this output - devices stay at AIMP's rate (") + AimpRateLabel(aimpRate, actualAimpRate) + AR_T(")");
+                        if (!aimpIsAuto) t.rate = aimpRate;
+                        else if (actualAimpRate) t.rate = actualAimpRate;
+                        d = rc.Prepare(t);
+                    }
+                } else if (!liveWanted.empty()) {
+                    liveTarget = liveWanted[0];
                 }
-            } else if (!liveWanted.empty()) {
-                liveTarget = liveWanted[0];
             }
         }
 #ifdef _WIN32
@@ -392,7 +454,7 @@ private:
             s.chainText = d.chain;
             s.vmText = vmText;
             s.deviceRate = d.currentRate;
-            s.aimpRate = aimpRate;
+            s.aimpRate = aimpIsAuto ? (actualAimpRate ? actualAimpRate : d.rate) : aimpRate;
             s.note = note;
             s.mode = (int)d.mode;
             s.trackFile = j.file;
@@ -407,11 +469,14 @@ private:
             s.hardwareText = hw.Describe() + AR_T(" -> ") + hw.SpeedName() + AR_T(" profile, ") + Num(tm.settleMs) +
                              AR_T(" ms settle time");
         });
-        if (!j.selfRestart)
+        if (!j.selfRestart) {
             Log(AR_T("Track ") + Khz(j.track.rate) + AR_T(" | AIMP output: ") +
                 (j.track.aimpOutput.empty() ? tstring(AR_T("?")) : j.track.aimpOutput) + AR_T(" | AIMP rate: ") +
-                (aimpRate ? Khz(aimpRate) : tstring(AR_T("?"))) + AR_T(" | ") + ModeName(d.mode) +
+                AimpRateLabel(aimpRate, actualAimpRate) + AR_T(" | ") + ModeName(d.mode) +
                 (d.chain.empty() ? tstring() : AR_T(" | ") + d.chain) + (note.empty() ? tstring() : AR_T(" | ") + note));
+            if (!autoBypassWhy.empty())
+                Log(AR_T("  AIMP Auto mode bypassed (") + autoBypassWhy + AR_T(") - switching AIMP rate directly"));
+        }
         if (!d.info.empty()) Log(d.info);
         if (!d.rate) {
             if (d.info.empty()) Log(AR_T("No suitable rate found for ") + Khz(t.rate));
@@ -428,18 +493,24 @@ private:
         bool devApply = d.apply;
         if (aimpNeeds) d.apply = d.stopPlayback = true;
         // Without restart: AIMP changes its output while the track keeps playing; playback only stops if
-        // devices change as well (as with every other output), and AIMP takes the new rate meanwhile
+        // devices change as well (as with every other output), and AIMP takes the new rate meanwhile.
+        // If useNativeAuto && aimpIsAuto, liveTarget == aimpRate == kAimpAutoRate -> liveNeeds == false
+        // (AIMP's native engine handles its own rate; devApply still switches Voicemeeter / Windows devices).
         bool liveNeeds = live && liveTarget && liveTarget != aimpRate;
         if (liveNeeds) d.apply = true;
         if (!d.apply) {
             stats.Update([&](Stats& s) {
                 if (!j.selfRestart) s.skipped++;
-                if (!s.deviceRate) s.deviceRate = d.rate;
+                if (!s.deviceRate) s.deviceRate = actualAimpRate ? actualAimpRate : d.rate;
+                if (useNativeAuto && aimpIsAuto && s.note.empty()) s.note = AR_T("AIMP native Auto mode");
             });
+            if (useNativeAuto && aimpIsAuto && !j.selfRestart)
+                Log(AR_T("  AIMP native Auto mode active - AIMP switches its own rate"));
             WatchVoicemeeter(d);
             return;
         }
-        if (!aimpNeeds && j.file == lastFile_ && d.rate == lastRate_ && NowMs() - lastTime_ < 15000) {
+        uint32_t effLive = liveNeeds ? liveTarget : 0;
+        if (!aimpNeeds && j.file == lastFile_ && d.rate == lastRate_ && effLive == lastLiveTarget_ && NowMs() - lastTime_ < 15000) {
             Log(AR_T("Switching to ") + Khz(d.rate) + AR_T(" has no effect - skipped for this track"));
             stats.Update([](Stats& s) { s.failures++; });
             WatchVoicemeeter(d);  // e.g. a device on A1 that keeps its format: Voicemeeter itself is still watched
@@ -447,9 +518,10 @@ private:
         }
         if (gen_ != j.gen) return;  // another track is playing meanwhile
 
-        Log(AR_T("  -> switching output to ") + Khz(liveNeeds && !devApply ? liveTarget : d.rate) +
-            (aimpNeeds ? tstring(AR_T(" (AIMP: ")) + Khz(aimpRate) + AR_T(" -> ") + Khz(d.rate) + AR_T(", restart)")
-             : liveNeeds ? tstring(AR_T(" (AIMP: ")) + Khz(aimpRate) + AR_T(" -> ") + Khz(liveTarget) + AR_T(", without restart)")
+        Log(AR_T("  -> switching output to ") + (liveNeeds && !devApply ? AimpRateLabel(liveTarget) : Khz(d.rate)) +
+            (aimpNeeds ? tstring(AR_T(" (AIMP: ")) + AimpRateLabel(aimpRate, actualAimpRate) + AR_T(" -> ") + Khz(d.rate) + AR_T(", restart)")
+             : liveNeeds ? tstring(AR_T(" (AIMP: ")) + AimpRateLabel(aimpRate, actualAimpRate) + AR_T(" -> ") +
+                               AimpRateLabel(liveTarget) + AR_T(", without restart)")
                          : tstring()));
         int64_t t0 = NowMs();
         double pos = 0;
@@ -483,6 +555,7 @@ private:
         bool parallel = devApply && liveNeeds && !quit_ && gen_ == j.gen;
 #endif
         uint32_t result = d.rate;
+        uint32_t actualAfter = actualAimpRate;
         if (parallel) {
             std::thread dev([&rc, &d, &result] {
 #ifdef _WIN32
@@ -493,7 +566,7 @@ private:
                 if (SUCCEEDED(co)) CoUninitialize();
 #endif
             });
-            parallelLive = SwitchAimpLive(liveWanted);
+            parallelLive = SwitchAimpLive(liveWanted, &actualAfter);
             dev.join();
         } else if (devApply) {
             result = rc.Apply(d, settleNow);
@@ -502,11 +575,19 @@ private:
         uint32_t liveGot = 0;
         if (liveNeeds && !quit_ && gen_ == j.gen) {
             std::vector<uint32_t> want = liveWanted;
-            if (devApply && result && result != d.rate) want = {result};  // e.g. an ASIO driver set by the plugin
-            plat::LiveRate::Result lr = parallel ? parallelLive : SwitchAimpLive(want);
+            if (devApply && result && result != d.rate) {
+                if (useNativeAuto) want = {kAimpAutoRate, result};
+                else want = {result};  // e.g. an ASIO driver set by the plugin
+            }
+            plat::LiveRate::Result lr = parallel ? parallelLive : SwitchAimpLive(want, &actualAfter);
             timingLive = lr;
             timingLiveUsed = true;
-            if (!lr.list.empty()) aimpLists_[j.track.aimpOutput] = lr.list;
+            if (!lr.list.empty()) {
+                aimpLists_[j.track.aimpOutput] = lr.list;
+                aimpHasAuto_[j.track.aimpOutput] = lr.hasAuto;
+                if (useNativeAuto && !lr.hasAuto)
+                    Log(AR_T("  AIMP's sample rate list for this output has no Auto entry - using direct switching"));
+            }
             liveOk = lr.ok;
             liveGot = lr.got ? lr.got : aimpRate;
             // A window or list that is not found (e.g. another AIMP version): after three times in a row the
@@ -517,14 +598,23 @@ private:
                          "The legacy method (ASIO / Exclusive tab) restarts AIMP instead."));
             if (lr.ok) {
                 aimpChangedByPlugin_ = true;
-                Log(AR_T("  AIMP: ") + Khz(aimpRate) + AR_T(" -> ") + Khz(liveGot) + AR_T(" without restart (") + Num(lr.ms) +
-                    AR_T(" ms)"));
-                if (!devApply) result = liveGot;
+                Log(AR_T("  AIMP: ") + AimpRateLabel(aimpRate, actualAimpRate) + AR_T(" -> ") +
+                    (liveGot == kAimpAutoRate ? tstring(AR_T("Auto (native AIMP)")) : Khz(liveGot)) +
+                    AR_T(" without restart (") + Num(lr.ms) + AR_T(" ms)"));
+                if (!devApply) result = liveGot == kAimpAutoRate ? (actualAfter ? actualAfter : d.rate) : liveGot;
 #ifdef _WIN32
-                // Voicemeeter's ASIO driver runs at the engine rate, whatever AIMP asks for: both must match
+                // Voicemeeter's ASIO driver runs at the engine rate, whatever AIMP asks for: both must match.
+                // In AIMP 6 native Auto mode (kAimpAutoRate), AIMP adopts the driver's rate when playback resumes.
                 uint32_t eng = d.vm && d.mode == OutputMode::Asio ? win::Voicemeeter::Get().EngineRate() : 0;
-                if (eng && eng != liveGot) {
-                    Log(AR_T("  Voicemeeter's engine runs at ") + Khz(eng) + AR_T(", not ") + Khz(liveGot) + AR_T(" - AIMP follows Voicemeeter"));
+                if (eng && liveGot == kAimpAutoRate) {
+                    if (eng == d.rate)
+                        Log(AR_T("  Voicemeeter's engine: ") + Khz(eng) + AR_T(", AIMP: Auto (native AIMP)"));
+                    else
+                        Log(AR_T("  Voicemeeter's engine runs at ") + Khz(eng) + AR_T(", not ") + Khz(d.rate) +
+                            AR_T(" - AIMP Auto will follow Voicemeeter"));
+                } else if (eng && eng != liveGot) {
+                    Log(AR_T("  Voicemeeter's engine runs at ") + Khz(eng) + AR_T(", not ") + AimpRateLabel(liveGot) +
+                        AR_T(" - AIMP follows Voicemeeter"));
                     win::LiveRate::Result again = SwitchAimpLive({eng});
                     timingLive.ms += again.ms;
                     if (again.got) liveGot = again.got;
@@ -536,16 +626,17 @@ private:
 #endif
             } else {
                 if (lr.open) livePending_ = true;
-                Log(AR_T("  AIMP's rate stays at ") + Khz(liveGot) + AR_T(": ") + lr.why +
+                Log(AR_T("  AIMP's rate stays at ") + AimpRateLabel(liveGot, actualAfter) + AR_T(": ") + lr.why +
                     (lr.list.empty() ? tstring() : AR_T(" (AIMP offers ") + RateList(lr.list) + AR_T(")")));
                 // The devices behind AIMP have to run at AIMP's rate (Voicemeeter's ASIO driver would play at
                 // the wrong speed otherwise): back to it
-                if (devApply && liveGot != d.rate) {
+                uint32_t backRate = liveGot == kAimpAutoRate ? actualAfter : liveGot;
+                if (devApply && backRate && backRate != d.rate) {
                     TrackInfo back = t;
-                    back.rate = liveGot;
+                    back.rate = backRate;
                     Decision b = rc.Prepare(back);
                     if (b.rate && b.apply) {
-                        Log(AR_T("  devices back to AIMP's rate ") + Khz(liveGot));
+                        Log(AR_T("  devices back to AIMP's rate ") + Khz(backRate));
                         rc.Apply(b);
                     }
                 }
@@ -557,6 +648,7 @@ private:
         int64_t dt = NowMs() - t0;
         lastFile_ = j.file;
         lastRate_ = d.rate;
+        lastLiveTarget_ = effLive;
         lastTime_ = NowMs();
         stats.Update([&](Stats& s) {
             if (result) {
@@ -564,6 +656,7 @@ private:
                 s.lastSwitchMs = dt;
                 s.switchMsTotal += dt;
                 s.deviceRate = result;
+                if (aimpIsAuto && !liveNeeds) s.aimpRate = result;
             } else {
                 s.failures++;
             }
@@ -571,10 +664,14 @@ private:
             if (d.vm && devApply && d.vmEngine) s.vmRestarts++;
 #endif
             if (liveNeeds) {
-                if (liveGot) s.aimpRate = liveGot;
-                if (liveOk) s.aimpLive++;
-                else s.note = tstring(AR_T("AIMP's rate could not be changed - it stays at ")) + Khz(liveGot);
-                if (!liveOk && devApply) s.deviceRate = liveGot;
+                if (liveGot) s.aimpRate = liveGot == kAimpAutoRate ? (actualAfter ? actualAfter : d.rate) : liveGot;
+                if (liveOk) {
+                    s.aimpLive++;
+                    if (liveGot == kAimpAutoRate && s.note.empty()) s.note = AR_T("AIMP native Auto mode");
+                } else {
+                    s.note = tstring(AR_T("AIMP's rate could not be changed - it stays at ")) + AimpRateLabel(liveGot, actualAfter);
+                }
+                if (!liveOk && devApply && liveGot != kAimpAutoRate) s.deviceRate = liveGot;
             }
         });
         WatchVoicemeeter(d);
@@ -744,10 +841,12 @@ private:
         // AIMP first: with Voicemeeter Virtual ASIO, AIMP and Voicemeeter's engine have to match again
         if (aimpChangedByPlugin_ && aimpStartRate_ && aimpNow != aimpStartRate_ && !legacy && !prefs) {
             plat::LiveRate::Result lr = SwitchAimpLive({aimpStartRate_});
-            if (lr.ok) Log(AR_T("  AIMP: ") + Khz(aimpNow) + AR_T(" -> ") + Khz(aimpStartRate_) + AR_T(" without restart (") + Num(lr.ms) + AR_T(" ms)"));
-            else Log(AR_T("  AIMP's rate stays at ") + Khz(lr.got ? lr.got : aimpNow) + AR_T(": ") + lr.why);
+            if (lr.ok) Log(AR_T("  AIMP: ") + AimpRateLabel(aimpNow) + AR_T(" -> ") + AimpRateLabel(aimpStartRate_) +
+                           AR_T(" without restart (") + Num(lr.ms) + AR_T(" ms)"));
+            else Log(AR_T("  AIMP's rate stays at ") + AimpRateLabel(lr.got ? lr.got : aimpNow) + AR_T(": ") + lr.why);
         } else if (aimpChangedByPlugin_ && aimpStartRate_ && aimpNow != aimpStartRate_ && !legacy && prefs) {
-            Log(AR_T("  AIMP's preferences are open - AIMP's rate goes back to ") + Khz(aimpStartRate_) + AR_T(" when they are closed"));
+            Log(AR_T("  AIMP's preferences are open - AIMP's rate goes back to ") + AimpRateLabel(aimpStartRate_) +
+                AR_T(" when they are closed"));
             restoreWhenClosed_ = true;  // aimpChangedByPlugin_ stays: RestoreAfterDisable comes back for AIMP's rate
         }
         if (!restoreWhenClosed_) aimpChangedByPlugin_ = false;
@@ -773,12 +872,13 @@ private:
     }
 
     // Worker: AIMP's own rate without restart (win/ or linux/LiveRate.h runs on the main thread, the worker waits)
-    plat::LiveRate::Result SwitchAimpLive(const std::vector<uint32_t>& wanted) {
+    plat::LiveRate::Result SwitchAimpLive(const std::vector<uint32_t>& wanted, uint32_t* actualOut = nullptr) {
         struct Wait {
             std::mutex m;
             std::condition_variable cv;
             bool done = false;
             plat::LiveRate::Result r;
+            uint32_t actual = 0;
         };
         // 2.8.1: the window of the switch before may still be closing in the background - wait for it
         for (int i = 0; i < 100 && !quit_; i++) {
@@ -792,8 +892,10 @@ private:
             plat::LiveRate::Get().Start(wanted, [this] { return aimpSync.LiveAimpRate(); },
                                        [this, w](const plat::LiveRate::Result& r) {
                                            if (r.got) lastAimpRate_ = r.got;  // the plugin's own change (see Tick)
+                                           uint32_t act = r.got == kAimpAutoRate ? ActualAimpOutputRate(player.Get()) : 0;
                                            std::lock_guard<std::mutex> l(w->m);
                                            w->r = r;
+                                           w->actual = act;
                                            w->done = true;
                                            w->cv.notify_all();
                                        });
@@ -806,6 +908,7 @@ private:
             r.why = quit_ ? AR_T("AIMP is closing") : AR_T("no answer");
             return r;
         }
+        if (actualOut && w->actual) *actualOut = w->actual;
         return w->r;
     }
 
@@ -1118,6 +1221,7 @@ public:
     void ConfigChanged() {
         idleOn_ = cfg.enabled && cfg.idleRestore;
         idleSecs_ = cfg.idleSeconds;
+        configDirty_ = true;
     }
     void OnTerminating() { terminating_ = true; }
 
@@ -1385,6 +1489,14 @@ public:
         Ptr<IAIMPFileInfo> ci;
         if (Succeeded(player->GetInfo(ci.Out())) && ci) ci->GetValueAsInt32(AIMP_FILEINFO_PROPID_SAMPLERATE, &cur);
         if (next <= 0 || cur <= 0 || next == cur) return;
+        uint32_t curLim = LimitRate((uint32_t)cur, cfg.maxRate);
+        uint32_t nextLim = LimitRate((uint32_t)next, cfg.maxRate);
+        bool curLimited = curLim != (uint32_t)cur;
+        bool nextLimited = nextLim != (uint32_t)next;
+        if (curLimited && nextLimited && curLim == nextLim) return;  // e.g. 192 -> 384 kHz with 96 kHz limit: stays at 96 kHz
+        bool vmOutput = ContainsI(lastOutput_, AR_T("voicemeeter")) || ContainsI(lastOutput_, AR_T("vb-audio"));
+        if (!cfg.legacyDirectRate && lastAimpRate_ == kAimpAutoRate && !curLimited && !nextLimited &&
+            !cfg.skipLossy && cfg.skipList.empty() && !stats.Snapshot().vmChain && !vmOutput) return;  // AIMP native Auto switches directly
         Ptr<IAIMPString> s;
         tstring file, codec;
         if (Succeeded(fi->GetValueAsObject(AIMP_FILEINFO_PROPID_FILENAME, IID_IAIMPString, s.OutV())) && s) file = FromString(s.Get());
@@ -1464,7 +1576,7 @@ public:
         uint32_t live = aimpSync.LiveAimpRate();
         if (lastAimpRate_ && live && live != lastAimpRate_) {
             lastAimpRate_ = live;
-            OutputChanged(AR_T("AIMP's output rate ") + Khz(live));
+            OutputChanged(AR_T("AIMP's output rate ") + AimpRateLabel(live));
             return;
         }
         // Windows reports one change several times: wait until it is quiet for 0.7 s. Changes the plugin

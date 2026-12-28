@@ -7,7 +7,7 @@ usage: python3 tools/release_notes.py <version> [--title "short description"] [-
 The previous version (for the Full Changelog link) is the next section below in CHANGELOG.md."""
 import argparse, re, sys
 
-REPO = "https://github.com/RainBowFl4sh/AIMP-No-Resmapling"
+REPO = "https://github.com/RainBowFl4sh/AIMP-No-Resampling"
 DONATE = "https://www.paypal.com/donate/?hosted_button_id=TNTR6BR72JZ6E"  # same as AR_URL_DONATE (src/Updater.h)
 
 ap = argparse.ArgumentParser()

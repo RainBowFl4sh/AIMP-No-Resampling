@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.9.1
+
+Compatibility fix and native Auto sample rate support for AIMP 6.00 RC 2 (build 3103) on Windows and Linux, while keeping full compatibility with AIMP 4.70, AIMP 5 and older AIMP 6 builds.
+
+Fixed:
+- **AIMP 6.00 RC 2 sample rate dropdown ("Auto *")**: AIMP 6.00 RC 2 added an `"Auto *"` entry (`AIMPSoundOut\DeviceFreq = 0`) at the top of the sample rate list for ASIO, WASAPI exclusive (Windows) and ALSA direct (`hw:` / `CARD=`, Linux). Previously, the live rate switcher stopped scanning at entry 0 (or failed when AIMP was already on `"Auto *"`), preventing automatic switching. Both the Windows and Linux live rate switchers now recognize `"Auto *"`, track the true dropdown indices and handle `DeviceFreq = 0` cleanly
+
+New:
+- **Native AIMP 6 "Auto *" mode for WASAPI exclusive, ASIO (Windows) and ALSA direct (Linux)**: on AIMP 6.00 RC 2 and newer (detected via `IAIMPServiceVersionInfo`, build ≥ 3100), when the plugin is enabled (and no exception rule, forced ASIO driver rate or legacy option is active), the plugin switches AIMP once to its native `"Auto *"` mode and lets AIMP's own audio engine switch sample rates directly. All background features — including **Voicemeeter** engine/bus switching, Windows devices, bit-perfect mode, logging and the audio chain — continue to run as usual (with Voicemeeter, AIMP stays on `"Auto *"` while the plugin switches Voicemeeter's engine and hardware outputs, so AIMP's preferences do not even need to open again on subsequent tracks)
+- **Legacy direct switching option (keeps gapless playback & crossfade)**: because AIMP 6.00 RC 2's native `"Auto *"` mode currently turns off gapless playback and crossfade even between tracks with the same sample rate, the **ASIO / Exclusive** tab (Windows) / **AIMP rate** tab (Linux) now includes *"Switch AIMP's rate directly instead of AIMP 6 Auto (keeps gapless)"* under **Legacy method** (off by default). Tick it to keep the pre-2.9.1 plugin-controlled switching and preserve gapless playback / crossfade on matching rates
+- **Smart per-track `MaxRate` override over AIMP 6 "Auto *"**: even with a maximum sample rate configured (e.g. 96 kHz for a UAC 1.0 DAC), tracks within the limit continue to use AIMP's native `"Auto *"` mode. Only when a track exceeds the limit (e.g. 176.4 / 192 / 352.8 / 384 kHz) does the plugin temporarily take over from `"Auto *"` and switch AIMP to the best integer-ratio rate of the track's family within the limit (`192 → 96 kHz`, `176.4 → 88.2 kHz`, `352.8 → 88.2 kHz`, `384 → 96 kHz`) instead of AIMP's built-in 44.1 kHz fallback, then switches back to `"Auto *"` on the next in-limit track
+- **Audio chain & logging for AIMP Auto mode**: reads AIMP 6.00 RC 2's active output rate via `AIMP_PLAYER_PROPID_OUTPUT_MODE` when `DeviceFreq = 0`, showing `Auto` / `AIMP Auto` cleanly without false resampling or crossfade warnings
+- **AIMP 4 / 5 / 6 Beta 1–8**: version detection ensures older AIMP versions without `"Auto *"` keep the exact previous plugin-controlled switching behavior
+
+Improved:
+- **Faster Windows & Voicemeeter switching**: skips the 500 ms wait when Windows rejects a format change on a busy/locked device, uses shorter initial verification polls (`5 → 10 → 25 ms`), batches Voicemeeter A1–A5 bus queries into a single refresh instead of one per bus, and adds an automatic integer-ratio fallback (`384 → 192 kHz`, `352.8 → 176.4 kHz`) when a track exceeds Voicemeeter's or a device's maximum rate even with no `MaxRate` configured
+- **More resilient Windows live rate switching**: detects disabled sample rate dropdowns (shared mode) cleanly without counting them toward permanent failures, steps directly to the target entry instead of re-scrolling from the top, and automatically retries Apply under heavy load (matching Linux)
+
 ## 2.9.0
 
 Linux gets every function of the Windows version. AIMP for Linux plays every track with its own fixed rate, like AIMP on Windows with ASIO or WASAPI exclusive - until now the plugin could only keep PipeWire at that rate. Now AIMP's own rate follows the track on Linux too, and everything else comes along.

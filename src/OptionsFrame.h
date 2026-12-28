@@ -26,7 +26,7 @@ class OptionsFrame : public ComObject<IAIMPOptionsDialogFrame> {
     // Controls
     Ptr<IAIMPUIPageControl> pages_;
     Ptr<IAIMPUICheckBox> cbEnabled_, cbMultiples_, cbRestore_, cbAutoTiming_;
-    Ptr<IAIMPUICheckBox> cbRestart_, cbSeamless_, cbAsioForce_;
+    Ptr<IAIMPUICheckBox> cbRestart_, cbSeamless_, cbDirectRate_, cbAsioForce_;
     Ptr<IAIMPUICheckBox> cbBp_, cbBpVolume_, cbBpGapless_;  // Output tab: bit-perfect mode
     Ptr<IAIMPUILabel> lbBpStatus_;
     Ptr<IAIMPUIButton> btBpRestart_;
@@ -581,7 +581,7 @@ public:
 #ifdef _WIN32
         IAIMPUIWinControl* x = Page(AR_T("Exclusive"), "ASIO / Exclusive");
         y = 8;
-        Label(x, "AIMP's own output rate", 10, y, 455, 18, true);                                          y += 24;
+        Label(x, "AIMP's own output rate", 10, y, 455, 18, true);                                          y += 22;
         Label(x, vmInstalled
                      ? "With ASIO, WASAPI exclusive and DirectSound, AIMP plays with its own fixed rate (Preferences "
                        "→ Sound Output). The plugin changes it for every track without restarting AIMP: first the "
@@ -592,30 +592,38 @@ public:
                        "→ Sound Output). The plugin changes it for every track without restarting AIMP: first the "
                        "devices behind AIMP (e.g. the Windows device), then AIMP's rate – invisibly in the "
                        "background – and then it checks the result. While AIMP's preferences are open, it waits "
-                       "until you close them.", 10, y, 455, 98);                                             y += 106;
-        Label(x, "Legacy method", 10, y, 455, 18, true);                                                    y += 24;
-        cbRestart_ = Check(x, "Restart AIMP instead (method of earlier versions)", 10, y, 455);              y += 24;
-        cbSeamless_ = Check(x, "Seamless restart (show a still image of AIMP meanwhile)", 28, y, 437);       y += 26;
+                       "until you close them.", 10, y, 455, 98);                                             y += 102;
+        Label(x, "Legacy method", 10, y, 455, 18, true);                                                    y += 22;
+        cbDirectRate_ = Check(x, "Switch AIMP's rate directly instead of AIMP 6 Auto (keeps gapless)", 10, y, 455); y += 22;
+        Label(x, "AIMP 6's native Auto mode turns off gapless playback and crossfade even between tracks with the "
+                 "same rate. Tick this to let the plugin switch AIMP's rate directly again (keeps gapless playback).",
+              28, y, 437, 54);                                                                              y += 58;
+        cbRestart_ = Check(x, "Restart AIMP instead (method of earlier versions)", 10, y, 455);              y += 22;
+        cbSeamless_ = Check(x, "Seamless restart (show a still image of AIMP meanwhile)", 28, y, 437);       y += 24;
         Label(x, "Stops playback, closes AIMP, writes the new rate into AIMP.ini, starts AIMP again and continues "
                  "at the same position – a short interruption on every rate change. Only if the new way does not "
-                 "work for you; while ticked, it replaces it.", 10, y, 455, 66);                             y += 72;
+                 "work for you; while ticked, it replaces it.", 10, y, 455, 66);                             y += 70;
         Label(x, "ASIO driver:", 10, y + 3, 195);
-        coAsio_ = Combo(x, 210, y, 255);                                                                     y += 30;
+        coAsio_ = Combo(x, 210, y, 255);                                                                     y += 28;
         cbAsioForce_ = Check(x, "Set the ASIO driver's rate directly (only if AIMP does not)", 10, y, 455);
 #else
         // 2.9: the same on Linux - AIMP for Linux plays every output with its own rate
         IAIMPUIWinControl* x = Page(AR_T("Exclusive"), "AIMP rate");
         y = 8;
-        Label(x, "AIMP's own output rate", 10, y, 455, 18, true);                                          y += 24;
+        Label(x, "AIMP's own output rate", 10, y, 455, 18, true);                                          y += 22;
         Label(x, "AIMP for Linux plays every track with its own fixed rate (Preferences → Sound Output). The "
                  "plugin changes it for every track without restarting AIMP: first PipeWire, then AIMP's rate "
                  "– invisibly in the background – and then it checks the result. While AIMP's preferences "
-                 "are open, it waits until you close them.", 10, y, 455, 98);                                y += 106;
-        Label(x, "Legacy method", 10, y, 455, 18, true);                                                    y += 24;
-        cbRestart_ = Check(x, "Restart AIMP instead (method of earlier versions)", 10, y, 455);              y += 26;
+                 "are open, it waits until you close them.", 10, y, 455, 98);                                y += 102;
+        Label(x, "Legacy method", 10, y, 455, 18, true);                                                    y += 22;
+        cbDirectRate_ = Check(x, "Switch AIMP's rate directly instead of AIMP 6 Auto (keeps gapless)", 10, y, 455); y += 22;
+        Label(x, "AIMP 6's native Auto mode turns off gapless playback and crossfade even between tracks with the "
+                 "same rate. Tick this to let the plugin switch AIMP's rate directly again (keeps gapless playback).",
+              28, y, 437, 54);                                                                              y += 58;
+        cbRestart_ = Check(x, "Restart AIMP instead (method of earlier versions)", 10, y, 455);              y += 24;
         Label(x, "Stops playback, closes AIMP, writes the new rate into AIMP.ini, starts AIMP again and continues "
                  "at the same position – a short interruption on every rate change. Only if the new way does not "
-                 "work for you; while ticked, it replaces it.", 10, y, 455, 66);                             y += 72;
+                 "work for you; while ticked, it replaces it.", 10, y, 455, 66);                             y += 70;
 #endif
 
         // --- Voicemeeter: the tab is only shown where Voicemeeter is installed (never on Linux); hidden, it
@@ -671,7 +679,7 @@ public:
         Link(st, "Open folder", FolderUrl(Ini::Get().Path()), 366, y + 4, 99);                             y += 33;
         // Timing after a switch (moved here from the General tab in 2.7.0)
         cbAutoTiming_ = Check(st, "Automatic timing based on your hardware", 10, y, 455);                    y += 22;
-        Label(st, Tx([this] { return DetectedText(); }), 28, y, 437, 48);                                    y += 52;
+        Label(st, Tx([this] { return DetectedText(); }), 28, y, 437, 34);                                    y += 38;
         Label(st, "Settle time without automatic timing (ms):", 10, y + 3, 295);
         spSettle_ = Make<IAIMPUISpinEdit>(st, IID_IAIMPUISpinEdit, 315, y, 150, kRowH);
         if (spSettle_) {
@@ -886,6 +894,7 @@ public:
     void UpdateDependencies() {
         Enable(spSettle_.Get(), !Checked(cbAutoTiming_.Get()));
         Show(spIdle_.Get(), Checked(cbIdle_.Get()));  // the field appears once the option is ticked
+        Enable(cbDirectRate_.Get(), !Checked(cbRestart_.Get()));
         Enable(cbSeamless_.Get(), Checked(cbRestart_.Get()));
         bool bp = Checked(cbBp_.Get());  // the options appear once the mode is ticked
         Show(cbBpVolume_.Get(), bp);
@@ -940,6 +949,7 @@ public:
         SetText(edExtra_.Get(), AIMPUI_BASEEDIT_PROPID_TEXT, c.extraDevices);
         SetChecked(cbRestart_.Get(), c.legacyRestart);
         SetChecked(cbSeamless_.Get(), c.seamlessRestart);
+        SetChecked(cbDirectRate_.Get(), c.legacyDirectRate);
         SetChecked(cbAsioForce_.Get(), c.asioForce);
         SetChecked(cbVm_.Get(), c.vmEnabled);
         SetChecked(cbVmEngine_.Get(), c.vmEngineRate);
@@ -948,6 +958,7 @@ public:
         SetChecked(cbVmAsio_.Get(), c.vmAsioRate);
 #else
         SetChecked(cbRestart_.Get(), c.legacyRestart);
+        SetChecked(cbDirectRate_.Get(), c.legacyDirectRate);
         SetChecked(cbVm_.Get(), c.vmEnabled);  // shown for reference only (disabled on Linux)
         SetChecked(cbVmEngine_.Get(), c.vmEngineRate);
         SetChecked(cbVmAllBuses_.Get(), c.vmAllBuses);
@@ -995,6 +1006,7 @@ public:
         c.extraDevices = Trim(GetText(edExtra_.Get(), AIMPUI_BASEEDIT_PROPID_TEXT));
         c.legacyRestart = Checked(cbRestart_.Get());
         c.seamlessRestart = Checked(cbSeamless_.Get());
+        c.legacyDirectRate = Checked(cbDirectRate_.Get());
         c.asioForce = Checked(cbAsioForce_.Get());
         c.vmEnabled = Checked(cbVm_.Get());
         c.vmEngineRate = Checked(cbVmEngine_.Get());
@@ -1005,6 +1017,7 @@ public:
         c.vmAsioRate = Checked(cbVmAsio_.Get());
 #else
         c.legacyRestart = Checked(cbRestart_.Get());
+        c.legacyDirectRate = Checked(cbDirectRate_.Get());
 #endif
         c.updateCheck = Checked(cbUpdate_.Get());
         int iv = Index(coInterval_.Get());
@@ -1021,6 +1034,7 @@ public:
         if (plat::LiveRate::Running()) return;
         Config c = FromControls();
         bool wasEnabled = engine_->cfg.enabled;
+        bool wasDirect = engine_->cfg.legacyDirectRate;
         engine_->cfg = c;
         engine_->ConfigChanged();
         c.Save();
@@ -1058,6 +1072,8 @@ public:
             if (c.enabled) engine_->Recheck();  // switch to the rate of the track that is playing now
             else engine_->RequestRestore();     // 2.8.1: back to the rates from before
             if (engine_->onEnabledChanged) engine_->onEnabledChanged();  // AIMP's menu
+        } else if (c.enabled && wasDirect != c.legacyDirectRate) {
+            engine_->Recheck();  // switch AIMP between native Auto and direct fixed rate once preferences close
         }
         Log(AR_T("Settings saved"));
         RefreshChain(true);
@@ -1454,7 +1470,7 @@ public:
     void WINAPI DestroyFrame() override {
         // Release all references to controls first, then destroy the form
         cbEnabled_.Reset(); cbMultiples_.Reset(); cbRestore_.Reset(); cbAutoTiming_.Reset();
-        cbRestart_.Reset(); cbSeamless_.Reset(); cbAsioForce_.Reset();
+        cbRestart_.Reset(); cbSeamless_.Reset(); cbDirectRate_.Reset(); cbAsioForce_.Reset();
         cbBp_.Reset(); cbBpVolume_.Reset(); cbBpGapless_.Reset(); lbBpStatus_.Reset(); btBpRestart_.Reset(); lbBpInfo_.Reset();
         cbVm_.Reset(); cbVmEngine_.Reset(); cbVmAllBuses_.Reset(); cbVmAsio_.Reset(); lbVmMore_.Reset();
         for (auto& b : cbVmBus_) b.Reset();

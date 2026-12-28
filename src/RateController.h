@@ -98,6 +98,16 @@ class RateController {
         return c;
     }
 
+    // Integer divisors of the same family (384 -> 192 -> 96 -> 48, 352.8 -> 176.4 -> 88.2 -> 44.1 kHz)
+    // as a fallback when Voicemeeter (max 192 kHz) or a device cannot play the track's full rate.
+    static std::vector<uint32_t> DownCandidates(uint32_t hz) {
+        std::vector<uint32_t> c;
+        uint32_t base = (hz % 44100 == 0) ? 44100 : (hz % 48000 == 0) ? 48000 : 0;
+        if (base)
+            for (uint32_t r = hz / 2; r >= base && r % base == 0; r /= 2) c.push_back(r);
+        return c;
+    }
+
 public:
     // How long the steps of the last Apply took (ms), for the timing line in the log
     struct Times {
@@ -144,10 +154,10 @@ public:
             else Log(L"Extra device '" + n + L"' not found");
         }
 
-        // Device AIMP plays into
+        // Device AIMP plays into (WindowsDevice on the Output tab is only for WASAPI shared and DirectSound)
         win::Endpoint primary;
         bool havePrimary = false;
-        if (!cfg_.windowsDevice.empty()) havePrimary = win::FindByName(all, cfg_.windowsDevice, primary);
+        if (sharedLike && !cfg_.windowsDevice.empty()) havePrimary = win::FindByName(all, cfg_.windowsDevice, primary);
         else if (d.mode != OutputMode::Asio) havePrimary = win::FindInText(all, t.aimpOutput, primary) || win::DefaultRender(primary);
 
         bool vbAsio = false;
@@ -163,12 +173,14 @@ public:
 
         // Voicemeeter: hardware outputs A1 (or A1..A5) are mapped to Windows devices by name
         auto& vm = win::Voicemeeter::Get();
+        std::vector<std::pair<int, std::wstring>> vmBuses;
         bool toVm = cfg_.vmEnabled && ((havePrimary && primary.IsVB()) || vbAsio);
         if (toVm && !vm.Running()) d.vmNotRunning = vm.Installed();
         else if (toVm) {
             d.vm = true;
             d.vmEngine = cfg_.vmEngineRate;
-            for (auto& bus : vm.BusDevices(cfg_.vmAllBuses)) {
+            vmBuses = vm.BusDevices(cfg_.vmAllBuses);
+            for (auto& bus : vmBuses) {
                 if (!cfg_.BusSwitched(bus.first)) continue;  // A2-A5 ticked off on the Voicemeeter tab
                 for (auto& e : all)
                     if (!e.IsVB() && win::NamesMatch(bus.second, e.name)) add(e);
@@ -207,9 +219,8 @@ public:
         if (d.vm) {
             d.endName.clear();
             d.endId.clear();
-            auto buses = vm.BusDevices(false);
-            if (!buses.empty()) {
-                d.endName = buses.front().second;
+            if (!vmBuses.empty() && vmBuses.front().first == 0) {
+                d.endName = vmBuses.front().second;
                 for (auto& e : d.targets)
                     if (!e.IsVB() && win::NamesMatch(d.endName, e.name)) { d.endId = e.id; break; }
             }
@@ -231,22 +242,34 @@ public:
         std::vector<bool> known(d.targets.size());
         for (size_t i = 0; i < d.targets.size(); i++) known[i] = win::GetDeviceFormat(d.targets[i].id, formats[i]);
 
-        // Choose a rate every device supports
+        // Choose a rate every device supports (exact / upward multiples first, then integer-ratio downsampling
+        // e.g. 384 -> 192 kHz on Voicemeeter or 192 -> 96 kHz on a 96 kHz DAC without MaxRate configured)
         auto supports = [&](size_t i, uint32_t hz) {
             if (d.targets[i].IsVB()) return true;  // virtual drivers accept any rate
             if (!known[i]) return false;
             // -1 = unknown (e.g. held exclusively by Voicemeeter) -> try anyway
             return win::SupportsExclusive(d.targets[i].id, win::WithRate(formats[i], hz)) != 0;
         };
-        for (uint32_t c : Candidates(t.rate)) {
-            if (d.vmEngine && !win::Voicemeeter::EngineSupports(c)) continue;
-            bool ok = true;
-            for (size_t i = 0; i < d.targets.size(); i++) if (!supports(i, c)) { ok = false; break; }
-            if (ok) { d.rate = c; break; }
-        }
+        auto tryAll = [&](const std::vector<uint32_t>& cand) -> uint32_t {
+            for (uint32_t c : cand) {
+                if (d.vmEngine && !win::Voicemeeter::EngineSupports(c)) continue;
+                bool ok = true;
+                for (size_t i = 0; i < d.targets.size(); i++) if (!supports(i, c)) { ok = false; break; }
+                if (ok) return c;
+            }
+            return 0;
+        };
+        auto tryLast = [&](const std::vector<uint32_t>& cand) -> uint32_t {
+            for (uint32_t c : cand)
+                if (supports(d.targets.size() - 1, c) && (!d.vmEngine || win::Voicemeeter::EngineSupports(c))) return c;
+            return 0;
+        };
+        auto up = Candidates(t.rate), down = DownCandidates(t.rate);
+        d.rate = tryAll(up);
+        if (!d.rate) d.rate = tryAll(down);
         if (!d.rate && !d.targets.empty()) {  // fallback: only the last device (AIMP's target) must support it
-            for (uint32_t c : Candidates(t.rate))
-                if (supports(d.targets.size() - 1, c) && (!d.vmEngine || win::Voicemeeter::EngineSupports(c))) { d.rate = c; break; }
+            d.rate = tryLast(up);
+            if (!d.rate) d.rate = tryLast(down);
         }
         if (!d.rate) return d;
 
@@ -389,6 +412,8 @@ public:
             } else {
                 uint32_t target = 0;
                 for (uint32_t c : Candidates(d.rate)) if (s.Can(c)) { target = c; break; }
+                if (!target)
+                    for (uint32_t c : DownCandidates(d.rate)) if (s.Can(c)) { target = c; break; }
                 uint32_t before = s.Rate();
                 if (target && (before == target || s.SetRate(target))) {
                     asioRateSet_ = target;

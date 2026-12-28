@@ -312,8 +312,14 @@ inline ChainInput GatherChain(Engine& e) {
 #else
     in.mode = e.cfg.mode;  // Automatic: detected with the facts below (not on this thread)
 #endif
-    in.aimpRate = e.aimpSync.LiveAimpRate();
-    if (!in.aimpRate) in.aimpRate = e.aimpSync.AimpRate();
+    uint32_t rawAimpRate = e.aimpSync.LiveAimpRate();
+    if (!rawAimpRate) rawAimpRate = e.aimpSync.AimpRate();
+    if (rawAimpRate == kAimpAutoRate) {
+        in.aimpAuto = true;
+        in.aimpRate = ActualAimpOutputRate(e.player.Get());
+    } else {
+        in.aimpRate = rawAimpRate;
+    }
     BitPerfect::Signal sig = BitPerfect::SignalState();
     in.changes = sig.changes;
     in.volume = sig.volume;
@@ -929,7 +935,9 @@ public:
     void FitHeight(const ChainView& v) {
         int boxH = BoxHeight(v);
         if (boxH == boxH_ || !form_) return;
+#ifdef _WIN32
         int oldH = boxH_ + 44;
+#endif
         boxH_ = boxH;
         int w = Width();
 #ifdef _WIN32

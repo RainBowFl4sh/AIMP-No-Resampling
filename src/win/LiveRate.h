@@ -31,12 +31,16 @@ namespace win {
 
 class LiveRate {
 public:
-    // got = the rate AIMP plays with afterwards (0 = unknown); ok = the wanted rate (or one of the wanted
-    // rates) is set; why = text for the log when not
+    // Sentinel for AIMP 6.00 RC 2+ "Auto *" entry (DeviceFreq = 0); matches kAimpAutoRate in AimpOutput.h
+    static constexpr uint32_t kAutoRate = 1;
+
+    // got = the rate AIMP plays with afterwards (0 = unknown, kAutoRate = "Auto *"); ok = the wanted rate
+    // (or one of the wanted rates) is set; why = text for the log when not
     struct Result {
         bool ok = false, busy = false, open = false;  // open: the user has AIMP's preferences open right now
+        bool hasAuto = false;                         // true if AIMP's dropdown offered "Auto *"
         uint32_t got = 0;
-        std::vector<uint32_t> list;  // AIMP's rate list for the device
+        std::vector<uint32_t> list;  // AIMP's fixed Hz rates for the device (excluding "Auto *")
         std::wstring why;
         int64_t ms = 0;
         // Steps (ms since the start): preferences open on the Sound Output page / AIMP confirmed the new
@@ -59,7 +63,8 @@ public:
         return f && IsWindowVisible(f) && !IsIconic(f);
     }
 
-    // Main thread. wanted: rates in order of preference. readRate: AIMP's AIMPSoundOut\DeviceFreq (main thread).
+    // Main thread. wanted: rates in order of preference (may include kAutoRate). readRate: AIMP's
+    // AIMPSoundOut\DeviceFreq (main thread; returns kAutoRate when 0 on AIMP 6.00 RC 2+).
     // done is called on the main thread when finished (also when nothing was possible).
     void Start(const std::vector<uint32_t>& wanted, std::function<uint32_t()> readRate, Done done) {
         Result r;
@@ -70,9 +75,10 @@ public:
         done_ = std::move(done);
         res_ = Result();
         t0_ = NowMs();
-        ticks_ = waits_ = 0;
-        phaseAt_ = t0_;
-        dlg_ = nullptr;
+        ticks_ = waits_ = presses_ = 0;
+        phaseAt_ = pressedAt_ = t0_;
+        dlg_ = list_ = nullptr;
+        targetIdx_ = -1;
         subclassed_ = false;
         hiding_ = true;
         state_ = kOpen;
@@ -111,12 +117,32 @@ public:
         return digits >= 4 && v >= 4000 && v <= 1536000 ? v : 0;
     }
 
+    // Recognizes AIMP 6.00 RC 2+ "Auto *" (and localized variants without a Hz number)
+    static bool IsAutoEntry(const std::wstring& s) {
+        std::wstring low = Lower(Trim(s));
+        if (low.empty() || ParseRate(low) != 0) return false;
+        if (low.find(L"auto") != std::wstring::npos) return true;
+        if (low.find(L"\x0430\x0432\x0442\x043E") != std::wstring::npos) return true;  // "авто"
+        return low.find(L'*') != std::wstring::npos && low.size() <= 24;
+    }
+
+    // Parses a dropdown item: >= 4000 = Hz rate, kAutoRate (1) = "Auto *", 0 = unrecognized
+    static uint32_t ParseEntry(const std::wstring& s) {
+        if (uint32_t v = ParseRate(s)) return v;
+        return IsAutoEntry(s) ? kAutoRate : 0;
+    }
+
+    static std::wstring Label(uint32_t v) {
+        if (v == kAutoRate) return L"Auto";
+        return v ? Khz(v) : std::wstring(L"?");
+    }
+
 private:
     enum State { kIdle, kOpen, kFind, kApplied, kClosing };
     State state_ = kIdle;
     UINT_PTR timer_ = 0;
     HHOOK cbt_ = nullptr, cwp_ = nullptr;
-    HWND dlg_ = nullptr;
+    HWND dlg_ = nullptr, list_ = nullptr;
     bool subclassed_ = false, hiding_ = false;
     bool allowActivate_ = false, giveBack_ = false;  // Apply: the window may take the focus / give it back
     HWND prevFg_ = nullptr, prevActive_ = nullptr, prevFocus_ = nullptr;  // before the switch
@@ -124,8 +150,8 @@ private:
     // another procedure was put on top of it meanwhile, HiddenProc stays in the chain and only passes
     // everything on (and is reused when the same window is opened again).
     std::vector<std::pair<HWND, WNDPROC>> chain_;
-    int ticks_ = 0, waits_ = 0;
-    int64_t t0_ = 0, appliedAt_ = 0, phaseAt_ = 0;  // phaseAt_: NowMs() when the current step began
+    int ticks_ = 0, waits_ = 0, targetIdx_ = -1, presses_ = 0;
+    int64_t t0_ = 0, appliedAt_ = 0, pressedAt_ = 0, phaseAt_ = 0;  // phaseAt_: NowMs() when the current step began
     uint32_t target_ = 0;
     bool pageSet_ = false, pageHad_ = false;  // Options\ActivePage set by the plugin / the user had a value
     INT32 userPage_ = 0;
@@ -255,15 +281,18 @@ private:
     }
     static uint32_t Shown(HWND list) {
         std::wstring t = Painted(list);
+        bool sawAuto = false;
         size_t a = 0;
-        while (a < t.size()) {  // the first drawn text that is a rate
+        while (a < t.size()) {  // prefer any drawn text that is a numeric rate; fall back to "Auto *"
             size_t b = t.find(L'\n', a);
             if (b == std::wstring::npos) b = t.size();
-            uint32_t v = ParseRate(t.substr(a, b - a));
+            std::wstring line = t.substr(a, b - a);
+            uint32_t v = ParseRate(line);
             if (v) return v;
+            if (IsAutoEntry(line)) sawAuto = true;
             a = b + 1;
         }
-        return 0;
+        return sawAuto ? kAutoRate : 0;
     }
 
     // ---- keeping the window invisible
@@ -371,56 +400,80 @@ private:
                     return;
                 }
                 res_.msPage = NowMs() - t0_;
+                if (!IsWindowEnabled(list)) {
+                    res_.busy = true;  // AIMP disabled the rate list (shared mode) - do not count against liveFailures_
+                    Finish(false, L"the rate list is disabled (shared mode)");
+                    return;
+                }
                 uint32_t cur = Shown(list);
                 if (!cur) { Finish(false, L"the rate list cannot be read"); return; }
-                // Read the whole list: top entry, then down until it does not change any more
+                // Read the whole list: top entry, then down until it does not change any more.
+                // AIMP 6.00 RC 2+ puts "Auto *" at index 0 for exclusive/ASIO outputs: keep each entry's true
+                // dropdown index so selecting a fixed rate is not shifted by 1 and "Auto *" can be chosen too.
                 for (int i = 0; i < 40; i++) Key(list, VK_UP);
-                std::vector<uint32_t> all;
+                struct Item { int idx; uint32_t val; };
+                std::vector<Item> items;
+                std::vector<uint32_t> rates;
+                bool hasAuto = false;
                 for (int i = 0; i < 40; i++) {
                     uint32_t v = Shown(list);
-                    if (!v || (!all.empty() && v == all.back())) break;
-                    all.push_back(v);
+                    if (!v || (!items.empty() && v == items.back().val)) break;
+                    items.push_back({i, v});
+                    if (v == kAutoRate) hasAuto = true;
+                    else rates.push_back(v);
                     Key(list, VK_DOWN);
                 }
-                res_.list = all;
+                res_.list = rates;
+                res_.hasAuto = hasAuto;
+                int scanEnd = (int)items.size() - 1;
                 target_ = 0;
                 int idx = -1;
                 for (uint32_t w : wanted_) {
-                    for (size_t i = 0; i < all.size(); i++)
-                        if (all[i] == w) { target_ = w; idx = (int)i; break; }
+                    for (auto& it : items)
+                        if (it.val == w) { target_ = w; idx = it.idx; break; }
                     if (target_) break;
                 }
                 if (!target_ || target_ == cur) {
-                    // put the list back to the current rate (nothing changes), then close without Apply
-                    for (int i = 0; i < 40; i++) Key(list, VK_UP);
-                    for (size_t i = 0; i < all.size() && all[i] != cur; i++) Key(list, VK_DOWN);
+                    // put the list back to the current entry (nothing changes), then close without Apply
+                    int curIdx = 0;
+                    for (auto& it : items)
+                        if (it.val == cur) { curIdx = it.idx; break; }
+                    SelectIndex(list, scanEnd, curIdx, cur);
                     res_.got = cur;
                     res_.ok = target_ != 0;
-                    if (!target_) res_.why = L"AIMP does not offer " + Khz(wanted_.empty() ? 0 : wanted_[0]) + L" for this device";
+                    if (!target_) res_.why = L"AIMP does not offer " + Label(wanted_.empty() ? 0 : wanted_[0]) + L" for this device";
                     Close();
                     return;
                 }
-                for (int i = 0; i < 40; i++) Key(list, VK_UP);
-                for (int i = 0; i < idx; i++) Key(list, VK_DOWN);
-                if (Shown(list) != target_) { Finish(false, L"could not select " + Khz(target_)); return; }
+                if (!SelectIndex(list, scanEnd, idx, target_)) { Finish(false, L"could not select " + Label(target_)); return; }
                 HWND apply = ApplyButton(d);
                 if (!apply) { Finish(false, L"Apply button not found"); return; }
-                allowActivate_ = giveBack_ = true;
-                SetFocus(apply);
-                PostMessageW(apply, WM_KEYDOWN, VK_SPACE, 0x00390001);
-                PostMessageW(apply, WM_KEYUP, VK_SPACE, 0xC0390001);
-                appliedAt_ = NowMs();
+                list_ = list;
+                targetIdx_ = idx;
+                PressApply(apply);
+                appliedAt_ = pressedAt_;
                 state_ = kApplied;
                 return;
             }
             case kApplied: {
                 GiveFocusBack();  // the keys are handled by now
                 uint32_t now = readRate_ ? readRate_() : 0;
+                // Under load AIMP can still be busy with the list change when Space arrives and ignore it:
+                // verify selection and press Apply again (same resilience as linux/LiveRate.h)
+                if (now != target_ && presses_ < 4 && NowMs() - pressedAt_ > 450 && d && IsWindow(d)) {
+                    HWND apply = ApplyButton(d);
+                    if (apply && list_ && IsWindow(list_)) {
+                        if (Shown(list_) != target_) SelectIndex(list_, -1, targetIdx_, target_);
+                        PressApply(apply);
+                    }
+                }
                 if (now == target_ || NowMs() - appliedAt_ > 2500) {
                     res_.msConfirmed = NowMs() - t0_;
                     res_.got = now;
                     res_.ok = now == target_;
-                    if (!res_.ok) res_.why = L"AIMP still reports " + (now ? Khz(now) : std::wstring(L"?")) + L" after Apply";
+                    if (!res_.ok)
+                        res_.why = L"AIMP still reports " + Label(now) + L" after Apply" +
+                                   (presses_ > 1 ? L" (pressed " + Num(presses_) + L" times)" : std::wstring());
                     // 2.8.1 (P4): AIMP plays with the new rate - the caller goes on now, the window closes
                     // in the background meanwhile (a new switch waits for it, see Busy)
                     res_.ms = res_.msConfirmed;
@@ -442,6 +495,27 @@ private:
             }
             default: return;
         }
+    }
+
+    // Steps directly from curPos (usually the end of the scan) to wantIdx; falls back to top+down if needed
+    static bool SelectIndex(HWND list, int curPos, int wantIdx, uint32_t wantVal) {
+        if (curPos >= 0 && wantIdx >= 0) {
+            for (int i = curPos; i > wantIdx; i--) Key(list, VK_UP);
+            for (int i = curPos; i < wantIdx; i++) Key(list, VK_DOWN);
+            if (Shown(list) == wantVal) return true;
+        }
+        for (int i = 0; i < 40; i++) Key(list, VK_UP);
+        for (int i = 0; i < wantIdx; i++) Key(list, VK_DOWN);
+        return Shown(list) == wantVal;
+    }
+
+    void PressApply(HWND apply) {
+        allowActivate_ = giveBack_ = true;
+        SetFocus(apply);
+        PostMessageW(apply, WM_KEYDOWN, VK_SPACE, 0x00390001);
+        PostMessageW(apply, WM_KEYUP, VK_SPACE, 0xC0390001);
+        pressedAt_ = NowMs();
+        presses_++;
     }
 
     // Window, focus and foreground window as before the switch. AIMP's own windows are restored inside AIMP;
@@ -482,7 +556,9 @@ private:
         GiveFocusBack();
         Unsubclass();
         RestorePage();
-        dlg_ = nullptr;
+        dlg_ = list_ = nullptr;
+        targetIdx_ = -1;
+        presses_ = 0;
         subclassed_ = false;
         state_ = kIdle;
     }

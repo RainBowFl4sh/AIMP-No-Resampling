@@ -13,6 +13,12 @@
 
 namespace ar {
 
+// Sentinel for AIMP 6.00 RC 2+ (build >= 3100) "Auto *" sample rate (AIMPSoundOut\DeviceFreq = 0).
+// Distinct from 0 ("unknown") and any real sample rate (>= 4000 Hz).
+static constexpr uint32_t kAimpAutoRate = 1;
+// AIMP 6.00 RC 2 (SDK build 3100): active output parameters as IAIMPString (e.g. "48000 Hz / 32 Bit (Float) / Stereo")
+static constexpr int kAimpPropIdOutputMode = 31;
+
 inline bool IsAudioRate(long v) {
     switch (v) {
         case 22050: case 32000: case 44100: case 48000: case 88200: case 96000:
@@ -21,13 +27,71 @@ inline bool IsAudioRate(long v) {
     return false;
 }
 
+inline tstring AimpRateLabel(uint32_t rate, uint32_t actual = 0) {
+    if (rate == kAimpAutoRate)
+        return actual >= 4000 ? (tstring(AR_T("Auto (")) + Khz(actual) + AR_T(")")) : tstring(AR_T("Auto"));
+    return rate ? Khz(rate) : tstring(AR_T("?"));
+}
+
+struct AimpVersionInfo {
+    int version = 0;  // e.g. 4070 (4.70), 5400 (5.40), 6000 (6.00)
+    int build = 0;    // e.g. 2731, 3097, 3103
+    // AIMP 6.00 RC 2 (build >= 3100) added the "Auto *" sample rate option for exclusive / direct outputs.
+    // AIMP 4, AIMP 5 and AIMP 6 Beta 1-8 do not have it.
+    bool SupportsAutoRate() const { return version >= 6000 && build >= 3100; }
+};
+
+inline AimpVersionInfo QueryAimpVersion() {
+    AimpVersionInfo info;
+    auto vi = Service<IAIMPServiceVersionInfo>(IID_IAIMPServiceVersionInfo);
+    if (!vi) return info;
+    info.version = vi->GetVersionID();
+    info.build = vi->GetBuildNumber();
+    return info;
+}
+
+// Extracts the sample rate from AIMP_PLAYER_PROPID_OUTPUT_MODE (e.g. "48000 Hz / 32 Bit (Float) / Stereo" -> 48000)
+inline uint32_t ParseOutputModeRate(const tstring& s) {
+    uint32_t v = 0;
+    int digits = 0;
+    bool started = false;
+    for (size_t i = 0; i < s.size(); i++) {
+        TChar c = s[i];
+        if (c >= AR_T('0') && c <= AR_T('9')) {
+            v = v * 10 + (uint32_t)(c - AR_T('0'));
+            digits++;
+            started = true;
+            if (digits > 7) { v = 0; digits = 0; started = false; }
+        } else if (started && (c == AR_T(' ') || c == AR_T('.') || c == AR_T(',') || c == AR_T('\''))) {
+            // Only treat as thousands separator if immediately followed by a digit
+            if (i + 1 < s.size() && s[i + 1] >= AR_T('0') && s[i + 1] <= AR_T('9')) continue;
+            if (digits >= 4 && v >= 4000 && v <= 1536000) return v;
+            v = 0; digits = 0; started = false;
+        } else if (started) {
+            if (digits >= 4 && v >= 4000 && v <= 1536000) return v;
+            v = 0; digits = 0; started = false;
+        }
+    }
+    return digits >= 4 && v >= 4000 && v <= 1536000 ? v : 0;
+}
+
+// Main thread. Returns the actual running output sample rate reported by AIMP 6.00 RC 2+ (0 on older AIMPs or when idle).
+inline uint32_t ActualAimpOutputRate(IAIMPServicePlayer* player) {
+    if (!player) return 0;
+    Ptr<IAIMPPropertyList> pl;
+    Ptr<IAIMPString> s;
+    if (Failed(player->QueryInterface(IID_IAIMPPropertyList, pl.OutV())) || !pl) return 0;
+    if (Failed(pl->GetValueAsObject(kAimpPropIdOutputMode, IID_IAIMPString, s.OutV())) || !s) return 0;
+    return ParseOutputModeRate(FromString(s.Get()));
+}
+
 struct IniRateKey {
     tstring path;   // "Section\Key" for IAIMPServiceConfig
-    long value = 0; // value in the file
+    long value = 0; // value in the file (0 = "Auto *" in AIMP 6.00 RC 2+)
 };
 
 // Reads AIMP.ini (UTF-8 or UTF-16) and returns keys that look like the output sample rate.
-// AIMPSoundOut\DeviceFreq (AIMP 5/6) comes first.
+// AIMPSoundOut\DeviceFreq (AIMP 5/6) comes first (including value 0 = "Auto *" in AIMP 6.00 RC 2+).
 inline std::vector<IniRateKey> FindAimpRateKeys(const tstring& profileDir) {
     std::vector<IniRateKey> r;
     tstring path = profileDir + AR_T("AIMP.ini");
@@ -79,14 +143,15 @@ inline std::vector<IniRateKey> FindAimpRateKeys(const tstring& profileDir) {
             if (c < AR_T('0') || c > AR_T('9')) { digits = false; break; }
             v = v * 10 + (c - AR_T('0'));
         }
-        if (!digits || !IsAudioRate(v)) continue;
         tstring where = section + AR_T("\\") + key;
+        bool isDeviceFreq = EqualsI(where, AR_T("AIMPSoundOut\\DeviceFreq"));
+        if (!digits || (!IsAudioRate(v) && !(isDeviceFreq && v == 0))) continue;
         bool outputish = ContainsI(where, AR_T("output")) || ContainsI(where, AR_T("sound")) ||
                          ContainsI(where, AR_T("playback")) || ContainsI(where, AR_T("player"));
         bool rateish = ContainsI(key, AR_T("freq")) || ContainsI(key, AR_T("rate")) || ContainsI(key, AR_T("hz"));
         if (!outputish || !rateish) continue;
-        IniRateKey k{section + AR_T("\\") + key, v};
-        if (EqualsI(k.path, AR_T("AIMPSoundOut\\DeviceFreq"))) r.insert(r.begin(), k);
+        IniRateKey k{where, v};
+        if (isDeviceFreq) r.insert(r.begin(), k);
         else r.push_back(k);
     }
     return r;
@@ -114,13 +179,22 @@ class AimpOutputSync {
 public:
     tstring profileDir;
     ResumeInfo resume;  // after a restart by the plugin
+    AimpVersionInfo aimpVersion;
+    bool supportsAuto = false;  // AIMP 6.00 RC 2+ (build >= 3100): has "Auto *" (DeviceFreq = 0)
 
     tstring ResumePath() const { return profileDir + AR_T("PreventResampling.resume"); }
 
-    // Rate AIMP currently plays with (0 = unknown). The plugin never changes the value inside the
-    // running AIMP, so the configuration value is the one AIMP uses.
+    void DetectVersion() {
+        aimpVersion = QueryAimpVersion();
+        supportsAuto = aimpVersion.SupportsAutoRate();
+    }
+
+    // Rate AIMP currently plays with (0 = unknown, kAimpAutoRate = "Auto *" in AIMP 6.00 RC 2+).
+    // The plugin never changes the value inside the running AIMP directly, so the configuration value
+    // is the one AIMP uses.
     tstring rateKey;
     uint32_t AimpRate() {
+        if (!aimpVersion.version) DetectVersion();
         auto keys = FindAimpRateKeys(profileDir);
         if (keys.empty()) return 0;
         rateKey = keys.front().path;
@@ -128,17 +202,19 @@ public:
         auto cfg = Service<IAIMPServiceConfig>(IID_IAIMPServiceConfig);
         auto key = MakeString(rateKey);
         if (cfg && key) cfg->GetValueAsInt32(key.Get(), &cur);
+        if (cur == 0 && supportsAuto && EqualsI(rateKey, AR_T("AIMPSoundOut\\DeviceFreq"))) return kAimpAutoRate;
         return cur > 0 ? (uint32_t)cur : 0;
     }
 
     // The same without reading AIMP.ini again (once a second while playing, see Engine::Tick): AIMP's current
-    // value of the key found by AimpRate(); 0 = not known yet
+    // value of the key found by AimpRate(); 0 = not known yet, kAimpAutoRate = "Auto *"
     uint32_t LiveAimpRate() {
         if (rateKey.empty()) return 0;
         auto cfg = Service<IAIMPServiceConfig>(IID_IAIMPServiceConfig);
         auto key = MakeString(rateKey);
         INT32 cur = 0;
         if (!cfg || !key || Failed(cfg->GetValueAsInt32(key.Get(), &cur))) return 0;
+        if (cur == 0 && supportsAuto && EqualsI(rateKey, AR_T("AIMPSoundOut\\DeviceFreq"))) return kAimpAutoRate;
         return cur > 0 ? (uint32_t)cur : 0;
     }
 
@@ -146,6 +222,15 @@ public:
     // default device ("Windows Default"), whatever is selected. The output AIMP will use is the one in its
     // settings; the output really used is logged with every track ("AIMP output: ...").
     void LogDiagnostics(IAIMPServicePlayer* player) {
+        DetectVersion();
+        if (aimpVersion.version) {
+            int maj = aimpVersion.version / 1000;
+            int min = (aimpVersion.version % 1000) / 10;
+            tstring vs = Num(maj) + AR_T(".") + (min < 10 ? AR_T("0") : AR_T("")) + Num(min) +
+                         AR_T(" build ") + Num(aimpVersion.build);
+            if (supportsAuto) vs += AR_T(" (native Auto rate supported)");
+            Log(AR_T("AIMP version: ") + vs);
+        }
         tstring configured = ConfiguredAimpOutput();
         if (!configured.empty()) {
             Log(AR_T("AIMP output (from AIMP's settings): ") + configured);
@@ -161,7 +246,9 @@ public:
         }
         auto keys = FindAimpRateKeys(profileDir);
         if (keys.empty()) Log(AR_T("AIMP.ini: no output sample rate found (") + profileDir + AR_T("AIMP.ini)"));
-        for (auto& k : keys) Log(AR_T("AIMP.ini: ") + k.path + AR_T(" = ") + Num(k.value));
+        for (auto& k : keys)
+            Log(AR_T("AIMP.ini: ") + k.path + AR_T(" = ") + Num(k.value) +
+                (k.value == 0 && supportsAuto ? tstring(AR_T(" (Auto)")) : tstring()));
     }
 
     // ---- Continue after a restart: small text file in the profile folder

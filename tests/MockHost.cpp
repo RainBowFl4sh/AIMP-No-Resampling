@@ -33,6 +33,12 @@
 #include "apiInternet.h"
 #include "apiMUI.h"
 #include "apiThreading.h"
+#include "../src/AimpOutput.h"
+#ifdef _WIN32
+#include "../src/win/LiveRate.h"
+#else
+#include "../src/linux/LiveRate.h"
+#endif
 #include "../src/Chain.h"  // tested directly: the audio chain model and the rules of the General tab
 #include "../src/Rules.h"
 #include "../src/Sha256.h"
@@ -239,6 +245,7 @@ struct Player : Obj<IAIMPServicePlayer> {
     int state = AIMP_PLAYER_STATE_PLAYING;
     float volume = 1.0f;
     std::string playlist;  // name of the playlist the track plays from ("" = none)
+    std::string outputMode;  // AIMP 6.00 RC 2+ AIMP_PLAYER_PROPID_OUTPUT_MODE (e.g. "48000 Hz / 32 Bit (Float) / Stereo")
     bool aimp4 = false;  // AIMP 4: no AIMP_PLAYER_PROPID_OUTPUT
 #ifdef _WIN32
     std::string output = "WASAPI: Lautsprecher (Mock Audio)";
@@ -290,6 +297,10 @@ struct PlayerProps : Obj<IAIMPPropertyList> {
     HRESULT GetValueAsObject(INT32 id, CONSTIID iid, void** o) override {
         if (owner->aimp4) return E_FAIL;
         if (id == AIMP_PLAYER_PROPID_OUTPUT && EqualGUID(iid, IID_IAIMPString)) { *o = MkStr(owner->output); return S_OK; }
+        if (id == ar::kAimpPropIdOutputMode && !owner->outputMode.empty() && EqualGUID(iid, IID_IAIMPString)) {
+            *o = MkStr(owner->outputMode);
+            return S_OK;
+        }
         return E_FAIL;
     }
     HRESULT SetValueAsFloat(INT32, const DOUBLE) override { return E_NOTIMPL; }
@@ -436,6 +447,8 @@ struct MockOptions {
     int activated = 0;           // times the window was activated (only allowed for the moment of Apply)
     bool keep = false;           // WM_CLOSE only hides the window (an AIMP that keeps its preferences)
     bool pluginsShown = false;   // the Plugins page was shown since the window was opened
+    bool disableList = false;    // simulates a disabled rate dropdown (e.g. AIMP in shared mode)
+    int ignoreApply = 0;         // drops the first N Apply presses (tests Windows Apply retry under load)
     HWND form = nullptr, menu = nullptr, page = nullptr, plugins = nullptr, list = nullptr;
     int Current() {
         auto it = config->v.find("AIMPSoundOut\\DeviceFreq");
@@ -471,7 +484,9 @@ static LRESULT CALLBACK MockOptionsProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             PAINTSTRUCT ps;
             HDC dc = m == WM_PRINT ? (HDC)wp : BeginPaint(h, &ps);
             wchar_t t[32];
-            int n = wsprintfW(t, L"%d Hz", g_opts.rates[(size_t)g_opts.sel]);
+            int n = g_opts.rates[(size_t)g_opts.sel] == 0
+                        ? wsprintfW(t, L"Auto *")
+                        : wsprintfW(t, L"%d Hz", g_opts.rates[(size_t)g_opts.sel]);
             ExtTextOutW(dc, 2, 2, 0, nullptr, t, (UINT)n, nullptr);
             if (m == WM_PAINT) EndPaint(h, &ps);
             return 0;
@@ -484,6 +499,7 @@ static LRESULT CALLBACK MockOptionsProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     } else if (c == L"TACLButton") {
         if (m == WM_KEYUP && wp == VK_SPACE && GetWindowLongPtrW(h, GWLP_ID) == 3) {  // Apply
             g_opts.applied++;
+            if (g_opts.ignoreApply > 0) { g_opts.ignoreApply--; return 0; }
             if (g_opts.pluginsShown) g_opts.restarts++;
             g_opts.config->v["AIMPSoundOut\\DeviceFreq"] = std::to_string(g_opts.rates[(size_t)g_opts.sel]);
             return 0;
@@ -541,6 +557,7 @@ static void OpenMockOptions() {
     } else if (GetWindowLongPtrW(g_opts.plugins, GWL_STYLE) & WS_VISIBLE) {
         g_opts.pluginsShown = true;
     }
+    EnableWindow(g_opts.list, g_opts.disableList ? FALSE : TRUE);
     g_opts.sel = 0;  // the page shows AIMP's current rate
     for (size_t i = 0; i < g_opts.rates.size(); i++)
         if (g_opts.rates[i] == g_opts.Current()) g_opts.sel = (int)i;
@@ -643,6 +660,16 @@ struct ShutdownSvc : Obj<IAIMPServiceShutdown> {
     HRESULT Shutdown(DWORD) override { calls++; return S_OK; }
 };
 
+struct VersionSvc : Obj<IAIMPServiceVersionInfo> {
+    int version = 5400, build = 2731;  // AIMP 5.40 by default; AIMP 6.00 RC 2+ tests set 6000 / 3103
+    VersionSvc() { iids = {&IID_IAIMPServiceVersionInfo}; }
+    HRESULT WINAPI FormatInfo(IAIMPString** s) override { *s = MkStr("AIMP Mock"); return S_OK; }
+    INT32 WINAPI GetBuildDate() override { return 0; }
+    INT32 WINAPI GetBuildState() override { return AIMP_SERVICE_VERSION_STATE_RELEASE; }
+    INT32 WINAPI GetBuildNumber() override { return build; }
+    INT32 WINAPI GetVersionID() override { return version; }
+};
+
 // AIMP's language (IAIMPServiceMUI): name and LangId of the language file
 static std::string g_muiName = "English (USA)", g_muiLangId = "1033";
 struct Mui : Obj<IAIMPServiceMUI> {
@@ -709,6 +736,7 @@ struct CoreImpl : Obj<IAIMPCore> {
     Dispatcher* disp = new Dispatcher();
     ConfigSvc* config = new ConfigSvc();
     ShutdownSvc* shutdown = new ShutdownSvc();
+    VersionSvc* ver = new VersionSvc();
     HttpSvc* http = new HttpSvc();
     Mui* mui = new Mui();
     MenuSvc* menus = new MenuSvc();
@@ -735,6 +763,7 @@ struct CoreImpl : Obj<IAIMPCore> {
         else if (EqualGUID(riid, IID_IAIMPServiceMessageDispatcher)) s = disp;
         else if (EqualGUID(riid, IID_IAIMPServiceConfig)) s = config;
         else if (EqualGUID(riid, IID_IAIMPServiceShutdown)) s = shutdown;
+        else if (EqualGUID(riid, IID_IAIMPServiceVersionInfo)) s = ver;
         else if (EqualGUID(riid, IID_IAIMPServiceHTTPClient)) s = http;
         else if (EqualGUID(riid, IID_IAIMPServiceMUI)) s = mui;
         else if (EqualGUID(riid, IID_IAIMPServiceUI)) s = static_cast<IAIMPServiceUI*>(&g_ui);
@@ -1680,6 +1709,13 @@ static void RulesAndChainModel() {
         a.lossy = true;
         a.vm = false;
         BuildChain(a);
+        a.lossy = false;
+        a.aimpAuto = true;
+        a.crossfade = true;
+        a.mode = OutputMode::Exclusive;
+        BuildChain(a);
+        a.aimpAuto = false;
+        a.crossfade = false;
         a.exception = AR_T("x");
         BuildChain(a);
         a.stream = true;
@@ -1706,10 +1742,136 @@ static void RulesAndChainModel() {
         if (++keys[t[LangEn]] > 1) printf("texts: translated twice: %s\n", t[LangEn].c_str());
         CHECK(keys[t[LangEn]] == 1);
     }
+    CHECK(ChangelogSource().find("## 2.9.1") != std::string::npos);
     CHECK(ChangelogSource().find("## 2.7.0") != std::string::npos);
     CHECK(ChangelogSource().find("2.6.1") != std::string::npos);
     std::string bad;
     CHECK(!inflate::Gunzip(kChangelogGz, sizeof kChangelogGz / 2, bad));  // a cut-off text is detected
+
+    // 2.9.1: AIMP 6.00 RC 2+ "Auto *" sample rate support, version detection and OUTPUT_MODE parsing
+    {
+        CHECK(!(AimpVersionInfo{4070, 2251}.SupportsAutoRate()));
+        CHECK(!(AimpVersionInfo{5400, 2731}.SupportsAutoRate()));
+        CHECK(!(AimpVersionInfo{6000, 3097}.SupportsAutoRate()));
+        CHECK((AimpVersionInfo{6000, 3100}.SupportsAutoRate()));
+        CHECK((AimpVersionInfo{6000, 3103}.SupportsAutoRate()));
+        CHECK((AimpVersionInfo{6100, 3200}.SupportsAutoRate()));
+
+        CHECK(ParseOutputModeRate(AR_T("48000 Hz / 32 Bit (Float) / Stereo")) == 48000);
+        CHECK(ParseOutputModeRate(AR_T("96 000 Hz / 24 Bit / Stereo")) == 96000);
+        CHECK(ParseOutputModeRate(AR_T("192000 Гц / 32 бит")) == 192000);
+        CHECK(ParseOutputModeRate(AR_T("Auto *")) == 0);
+        CHECK(ParseOutputModeRate(AR_T("")) == 0);
+
+        CHECK(AimpRateLabel(kAimpAutoRate) == AR_T("Auto"));
+        CHECK(AimpRateLabel(kAimpAutoRate, 96000) == AR_T("Auto (96 kHz)"));
+        CHECK(AimpRateLabel(44100) == AR_T("44.1 kHz"));
+        CHECK(AimpRateLabel(0) == AR_T("?"));
+
+        // Per-track MaxRate override with native Auto: in-limit tracks stay unchanged (native Auto),
+        // over-limit tracks clamp to the highest integer-ratio rate of the track's family <= MaxRate.
+        CHECK(LimitRate(44100, 96000) == 44100);
+        CHECK(LimitRate(48000, 96000) == 48000);
+        CHECK(LimitRate(88200, 96000) == 88200);
+        CHECK(LimitRate(96000, 96000) == 96000);
+        CHECK(LimitRate(176400, 96000) == 88200);
+        CHECK(LimitRate(192000, 96000) == 96000);
+        CHECK(LimitRate(352800, 96000) == 88200);
+        CHECK(LimitRate(384000, 96000) == 96000);
+
+#ifndef _WIN32
+        CHECK(lnx::LiveRate::IsAutoEntry("Auto *"));
+        CHECK(lnx::LiveRate::IsAutoEntry("Auto"));
+        CHECK(lnx::LiveRate::IsAutoEntry("\xD0\x90\xD0\xB2\xD1\x82\xD0\xBE *"));  // "Авто *"
+        CHECK(!lnx::LiveRate::IsAutoEntry("48000 Hz"));
+        CHECK(!lnx::LiveRate::IsAutoEntry(""));
+        CHECK(lnx::LiveRate::ParseEntry("Auto *") == lnx::LiveRate::kAutoRate);
+        CHECK(lnx::LiveRate::ParseEntry("48000 Hz") == 48000);
+        CHECK(lnx::LiveRate::ParseEntry("") == 0);
+#else
+        CHECK(win::LiveRate::IsAutoEntry(L"Auto *"));
+        CHECK(win::LiveRate::IsAutoEntry(L"Auto"));
+        CHECK(!win::LiveRate::IsAutoEntry(L"48000 Hz"));
+        CHECK(win::LiveRate::ParseEntry(L"Auto *") == win::LiveRate::kAutoRate);
+        CHECK(win::LiveRate::ParseEntry(L"48000 Hz") == 48000);
+        CHECK(win::LiveRate::ParseEntry(L"") == 0);
+#endif
+
+        // FindAimpRateKeys accepts AIMPSoundOut\DeviceFreq=0 (AIMP 6 RC 2+ Auto *)
+#ifdef _WIN32
+        char tb[MAX_PATH] = {0};
+        GetTempPathA(MAX_PATH, tb);
+        std::string tmpDir = std::string(tb) + "aimp-mock-auto-test\\";
+        CreateDirectoryA(tmpDir.c_str(), nullptr);
+#else
+        std::string tmpDir = "/tmp/aimp-mock-auto-test/";
+        mkdir(tmpDir.c_str(), 0755);
+#endif
+        {
+            FILE* f = fopen((tmpDir + "AIMP.ini").c_str(), "wb");
+            CHECK(f != nullptr);
+            if (f) {
+                const char* ini = "[AIMPSoundOut]\r\nDeviceName=WASAPI Exclusive (Event): DAC\r\nDeviceFreq=0\r\n";
+                fwrite(ini, 1, strlen(ini), f);
+                fclose(f);
+            }
+            auto keys = FindAimpRateKeys(FromUtf8(tmpDir));
+            CHECK(!keys.empty() && EqualsI(keys[0].path, AR_T("AIMPSoundOut\\DeviceFreq")) && keys[0].value == 0);
+            remove((tmpDir + "AIMP.ini").c_str());
+        }
+
+        // Audio chain displays AIMP Auto cleanly without resampling warning or "1 Hz"
+        ChainInput ci;
+        ci.enabled = ci.playing = true;
+        ci.file = AR_T("test.flac");
+        ci.rate = 96000;
+        ci.bits = 24;
+        ci.channels = 2;
+        ci.mode = OutputMode::Exclusive;
+        ci.aimpOutput = AR_T("WASAPI Exclusive (Event): DAC");
+        ci.aimpAuto = true;
+        ci.aimpRate = 96000;
+        ci.volume = 100;
+        ChainView cv = BuildChain(ci);
+        CHECK(cv.status == ChainStatus::Ok);
+        bool sawAimpAuto = false;
+        for (auto& st : cv.stages)
+            if (st.text.find(AR_T("AIMP Auto")) != tstring::npos) sawAimpAuto = true;
+        CHECK(sawAimpAuto);
+        // Also when ActualAimpOutputRate is 0 (unknown while Auto is active): must follow track rate, no resampling
+        ci.aimpRate = 0;
+        ChainView cv2 = BuildChain(ci);
+        CHECK(cv2.status == ChainStatus::Ok);
+        // Voicemeeter + WASAPI Exclusive + AIMP Auto + Crossfade configured: AIMP Auto disables crossfade internally -> OK
+        ci.vm = true;
+        ci.vmRate = 96000;
+        ci.crossfade = true;
+        ci.crossfadeMs = 3500;
+        ci.aimpOutput = AR_T("WASAPI Exclusive (Event): Voicemeeter Input");
+        ci.endDevice = AR_T("FiiO KA11");
+        ChainView cv3 = BuildChain(ci);
+        CHECK(cv3.status == ChainStatus::Ok);
+        bool sawAutoCrossfade = false;
+        for (auto& st : cv3.stages)
+            if (st.text.find(AR_T("inactive in AIMP Auto mode")) != tstring::npos) sawAutoCrossfade = true;
+        CHECK(sawAutoCrossfade);
+        // LegacyDirectRate default (false) and round-trip in Config::Save / Config::Load
+        {
+            Config c0;
+            CHECK(!c0.legacyDirectRate);
+            c0.legacyDirectRate = true;
+            tstring cfgFile = FromUtf8(tmpDir + "cfg-test.ini");
+            Ini ini0;
+            ini0.Open(cfgFile);
+            CHECK(c0.Save(ini0));
+            Ini ini1;
+            ini1.Open(cfgFile);
+            Config c1;
+            c1.Load(ini1);
+            CHECK(c1.legacyDirectRate);
+            remove((tmpDir + "cfg-test.ini").c_str());
+        }
+    }
 }
 
 // The controls of a window (not a tab of the settings page): inside w x h, no overlaps, texts fit
@@ -2160,10 +2322,149 @@ static void VoicemeeterRun(CoreImpl* core, TAIMPPluginGetHeaderProc getHeader, c
     printf("---- PreventResampling.log (Voicemeeter) ----\n%s---- vmfake.log ----\n%s---------------------\n",
            ReadFile(logFile).c_str(), ReadFile(vmLog).c_str());
 }
+
+// 2.9.1: Voicemeeter Banana with AIMP 6.00 RC 2+ (build 3103) in WASAPI Exclusive mode:
+// AIMP switches once to native "Auto *" (DeviceFreq=0) while Voicemeeter's engine and Windows devices still switch
+// normally. Tracks within MaxRate keep AIMP on "Auto *" (zero preference opens); tracks above MaxRate temporarily
+// override "Auto *" to the best integer-ratio rate <= MaxRate (192 -> 96 kHz), then return to "Auto *".
+// With LegacyDirectRate=1, AIMP switches its rate directly instead of "Auto *".
+static void Voicemeeter6Run(CoreImpl* core, HMODULE& lib, const char* dllPath, const std::string& dir) {
+    const std::string state = "C:\\vmfake.ini", vmLog = "C:\\vmfake.log", logFile = dir + "/PreventResampling.log";
+    auto has = [](const std::string& file, const std::string& text) { return ReadFile(file).find(text) != std::string::npos; };
+    if (!CanCreateWindows()) {
+        printf("NOTE: no display - voicemeeter6 test needs xvfb-run\n");
+        return;
+    }
+    WriteFile(state, "running=1\nsr=48000\nasiosr=0\nengine=48000\n");
+    remove(vmLog.c_str());
+    {
+        std::wstring w = L"\xFEFF[AIMPSoundOut]\r\nDeviceName=WASAPI Exclusive (Event): Voicemeeter Input (VB-Audio Voicemeeter VAIO)\r\nDeviceFreq=48000\r\n";
+        FILE* ini = fopen((dir + "/AIMP.ini").c_str(), "wb");
+        fwrite(w.data(), sizeof(wchar_t), w.size(), ini);
+        fclose(ini);
+    }
+    core->ver->version = 6000;
+    core->ver->build = 3103;
+    g_opts.config = core->config;
+    g_opts.rates = {0, 44100, 48000, 88200, 96000, 176400, 192000};
+    core->config->v["AIMPSoundOut\\DeviceFreq"] = "48000";
+    core->player->output = "WASAPI Exclusive (Event): Voicemeeter Input (VB-Audio Voicemeeter VAIO)";
+    core->player->state = AIMP_PLAYER_STATE_PLAYING;
+    IniSet("Enabled", "1");
+    IniSet("Mode", "0");
+    IniSet("RestoreOnExit", "1");
+    IniSet("MaxRate", "96000");
+    IniSet("LegacyDirectRate", "0");
+
+    auto getHeader = (TAIMPPluginGetHeaderProc)GetProcAddress(lib, "AIMPPluginGetHeader");
+    IAIMPPlugin* plugin = nullptr;
+    getHeader(&plugin);
+    CHECK(Succeeded(plugin->Initialize(core)));
+    WaitUntil([] { return false; }, 300);
+
+    // Track 1 (44.1 kHz, within MaxRate 96 kHz): Voicemeeter switches 48 -> 44.1 kHz AND AIMP switches 48 -> Auto (*)
+    int opened0 = g_opts.opened;
+    core->player->info->file = "C:\\Music\\vm6_44.flac";
+    StartTrack(core, 44100);
+    CHECK(WaitUntil([&] { return has(logFile, "AIMP: 48 kHz -> Auto (native AIMP) without restart") &&
+                                 has(logFile, "Voicemeeter: engine restarted with 44.1 kHz"); }, 10000));
+    CHECK(core->config->v["AIMPSoundOut\\DeviceFreq"] == "0");
+    CHECK(has(vmLog, "SetFloat Option.sr = 44100"));
+    CHECK(g_opts.opened == opened0 + 1);
+    CHECK(has(logFile, "AIMP version: 6.00 build 3103 (native Auto rate supported)"));
+    WaitUntil([] { return false; }, 400);
+
+    // Track 2 (96 kHz, within MaxRate 96 kHz): Voicemeeter switches 44.1 -> 96 kHz, AIMP stays on Auto (0 opens!)
+    core->player->info->file = "C:\\Music\\vm6_96.flac";
+    StartTrack(core, 96000);
+    CHECK(WaitUntil([&] { return has(logFile, "Voicemeeter: engine restarted with 96 kHz"); }, 10000));
+    WaitUntil([] { return false; }, 400);
+    CHECK(has(vmLog, "SetFloat Option.sr = 96000"));
+    CHECK(core->config->v["AIMPSoundOut\\DeviceFreq"] == "0");
+    CHECK(g_opts.opened == opened0 + 1);  // preferences NEVER reopened while staying in Auto!
+
+    // Track 3 (192 kHz, ABOVE MaxRate 96 kHz): Voicemeeter stays at 96 kHz (never 192), AIMP overrides Auto -> 96 kHz
+    core->player->info->file = "C:\\Music\\vm6_192.flac";
+    StartTrack(core, 192000);
+    CHECK(WaitUntil([&] { return has(logFile, "AIMP: Auto -> 96 kHz without restart"); }, 10000));
+    CHECK(core->config->v["AIMPSoundOut\\DeviceFreq"] == "96000");
+    CHECK(!has(vmLog, "SetFloat Option.sr = 192000"));
+    CHECK(has(logFile, "AIMP Auto mode bypassed (track above highest rate limit)"));
+    WaitUntil([] { return false; }, 400);
+
+    // Track 4 (48 kHz, back within MaxRate 96 kHz): Voicemeeter switches 96 -> 48 kHz AND AIMP returns 96 -> Auto
+    core->player->info->file = "C:\\Music\\vm6_48.flac";
+    StartTrack(core, 48000);
+    CHECK(WaitUntil([&] { return has(logFile, "AIMP: 96 kHz -> Auto (native AIMP) without restart") &&
+                                 has(logFile, "Voicemeeter: engine restarted with 48 kHz"); }, 10000));
+    CHECK(core->config->v["AIMPSoundOut\\DeviceFreq"] == "0");
+    CHECK(has(vmLog, "SetFloat Option.sr = 48000"));
+    WaitUntil([] { return false; }, 400);
+
+    CHECK(Succeeded(plugin->Finalize()));
+    plugin->Release();
+    g_ui.reg.Clear();
+
+    // Reload DLL so Voicemeeter singleton gets a fresh login for LegacyDirectRate=1 test
+    FreeLibrary(lib);
+    lib = LoadLibraryA(dllPath);
+    CHECK(lib != nullptr);
+    if (!lib) return;
+    getHeader = (TAIMPPluginGetHeaderProc)GetProcAddress(lib, "AIMPPluginGetHeader");
+    WriteFile(state, "running=1\nsr=48000\nasiosr=0\nengine=48000\n");
+    remove(vmLog.c_str());
+    core->config->v["AIMPSoundOut\\DeviceFreq"] = "0";
+    IniSet("LegacyDirectRate", "1");
+    plugin = nullptr;
+    getHeader(&plugin);
+    CHECK(Succeeded(plugin->Initialize(core)));
+    WaitUntil([] { return false; }, 300);
+
+    core->player->info->file = "C:\\Music\\vm6_legacy.flac";
+    StartTrack(core, 44100);
+    CHECK(WaitUntil([&] { return has(logFile, "AIMP: Auto -> 44.1 kHz without restart") &&
+                                 has(vmLog, "SetFloat Option.sr = 44100"); }, 10000));
+    CHECK(core->config->v["AIMPSoundOut\\DeviceFreq"] == "44100");
+    CHECK(has(logFile, "AIMP Auto mode bypassed (legacy direct rate option)"));
+    WaitUntil([] { return false; }, 400);
+
+    CHECK(Succeeded(plugin->Finalize()));
+    plugin->Release();
+    g_ui.reg.Clear();
+
+    // Reload DLL for MaxRate=0 + 384 kHz track: Voicemeeter max is 192 kHz -> automatic integer-ratio fallback (384 -> 192 kHz)
+    FreeLibrary(lib);
+    lib = LoadLibraryA(dllPath);
+    CHECK(lib != nullptr);
+    if (!lib) return;
+    getHeader = (TAIMPPluginGetHeaderProc)GetProcAddress(lib, "AIMPPluginGetHeader");
+    WriteFile(state, "running=1\nsr=48000\nasiosr=0\nengine=48000\n");
+    remove(vmLog.c_str());
+    core->config->v["AIMPSoundOut\\DeviceFreq"] = "0";
+    IniSet("MaxRate", "0");
+    IniSet("LegacyDirectRate", "0");
+    plugin = nullptr;
+    getHeader(&plugin);
+    CHECK(Succeeded(plugin->Initialize(core)));
+    WaitUntil([] { return false; }, 300);
+
+    core->player->info->file = "C:\\Music\\vm6_384.flac";
+    StartTrack(core, 384000);
+    CHECK(WaitUntil([&] { return has(logFile, "AIMP: Auto -> 192 kHz without restart") &&
+                                 has(vmLog, "SetFloat Option.sr = 192000"); }, 10000));
+    CHECK(core->config->v["AIMPSoundOut\\DeviceFreq"] == "192000");
+    CHECK(has(logFile, "AIMP Auto mode bypassed (output uses 192 kHz instead of 384 kHz)"));
+    WaitUntil([] { return false; }, 400);
+
+    CHECK(Succeeded(plugin->Finalize()));
+    plugin->Release();
+    printf("---- PreventResampling.log (Voicemeeter6) ----\n%s---- vmfake.log ----\n%s---------------------\n",
+           ReadFile(logFile).c_str(), ReadFile(vmLog).c_str());
+}
 #endif
 
 int main(int argc, char** argv) {
-    if (argc < 3) { printf("Usage: MockHost <plugin> <work folder> [voicemeeter]\n"); return 2; }
+    if (argc < 3) { printf("Usage: MockHost <plugin> <work folder> [voicemeeter|voicemeeter6]\n"); return 2; }
     std::string dir = argv[2];
     // SHA-256 test vectors (FIPS 180-2): "abc" and the 56-byte two-block message
     CHECK(ar::Sha256::Of("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
@@ -2204,6 +2505,13 @@ int main(int argc, char** argv) {
         VoicemeeterRun(core, getHeader, dir);
         g_ui.reg.Clear();
         FreeLibrary(lib);
+        printf(g_failures ? "%d check(s) failed\n" : "All checks passed\n", g_failures);
+        return g_failures ? 1 : 0;
+    }
+    if (argc > 3 && std::string(argv[3]) == "voicemeeter6") {
+        Voicemeeter6Run(core, lib, argv[1], dir);
+        g_ui.reg.Clear();
+        if (lib) FreeLibrary(lib);
         printf(g_failures ? "%d check(s) failed\n" : "All checks passed\n", g_failures);
         return g_failures ? 1 : 0;
     }
@@ -2448,6 +2756,85 @@ int main(int argc, char** argv) {
         plugin->Release();
         CHECK(IniGet("Statistics", "AimpRateChanges") == "6");
         CHECK(core->shutdown->calls == 0 && core->player->stops == stops0);
+        //  a2) 2.9.1: AIMP 6.00 RC 2+ (build 3103) native "Auto *" + MaxRate=96000 per-track override + LegacyDirectRate
+        core->ver->version = 6000;
+        core->ver->build = 3103;
+        core->player->output = "WASAPI Exclusive (Event): Windows Default";
+        g_opts.rates = {0, 44100, 48000, 88200, 96000, 176400, 192000, 384000};
+        core->config->v["AIMPSoundOut\\DeviceFreq"] = "48000";
+        IniSet("Mode", "0");
+        IniSet("MaxRate", "96000");
+        IniSet("LegacyDirectRate", "0");
+        plugin = nullptr;
+        getHeader(&plugin);
+        CHECK(Succeeded(plugin->Initialize(core)));
+        int open6 = g_opts.opened;
+        core->player->info->file = "C:\\Music\\a6_44.flac";
+        StartTrack(core, 44100);
+        CHECK(WaitUntil([&] { return logHas("AIMP: 48 kHz -> Auto (native AIMP) without restart"); }, 8000));
+        CHECK(aimpRate() == "0");
+        CHECK(logHas("AIMP version: 6.00 build 3103 (native Auto rate supported)"));
+        CHECK(g_opts.opened == open6 + 1);
+        // second in-limit track (96 kHz): stays in Auto, zero preference opens
+        core->player->info->file = "C:\\Music\\a6_96.flac";
+        StartTrack(core, 96000);
+        CHECK(WaitUntil([&] { return logHas("AIMP native Auto mode active - AIMP switches its own rate"); }, 5000));
+        CHECK(aimpRate() == "0" && g_opts.opened == open6 + 1);
+        // over-limit track (192 kHz > 96 kHz): temporarily overrides Auto -> 96 kHz
+        core->player->info->file = "C:\\Music\\a6_192.flac";
+        StartTrack(core, 192000);
+        CHECK(WaitUntil([&] { return logHas("AIMP: Auto -> 96 kHz without restart"); }, 8000));
+        CHECK(aimpRate() == "96000");
+        CHECK(logHas("AIMP Auto mode bypassed (track above highest rate limit)"));
+        // over-limit track (176.4 kHz > 96 kHz): integer ratio -> 88.2 kHz
+        core->player->info->file = "C:\\Music\\a6_176.flac";
+        StartTrack(core, 176400);
+        CHECK(WaitUntil([&] { return logHas("AIMP: 96 kHz -> 88.2 kHz without restart"); }, 8000));
+        CHECK(aimpRate() == "88200");
+        // back within limit (48 kHz <= 96 kHz): returns 88.2 kHz -> Auto
+        core->player->info->file = "C:\\Music\\a6_48.flac";
+        StartTrack(core, 48000);
+        CHECK(WaitUntil([&] { return logHas("AIMP: 88.2 kHz -> Auto (native AIMP) without restart"); }, 8000));
+        CHECK(aimpRate() == "0");
+        CHECK(Succeeded(plugin->Finalize()));
+        plugin->Release();
+        // LegacyDirectRate=1: overrides Auto back to direct switching (keeps gapless)
+        IniSet("LegacyDirectRate", "1");
+        plugin = nullptr;
+        getHeader(&plugin);
+        CHECK(Succeeded(plugin->Initialize(core)));
+        core->player->info->file = "C:\\Music\\a6_leg44.flac";
+        StartTrack(core, 44100);
+        CHECK(WaitUntil([&] { return logHas("AIMP: Auto -> 44.1 kHz without restart"); }, 8000));
+        CHECK(aimpRate() == "44100");
+        CHECK(logHas("AIMP Auto mode bypassed (legacy direct rate option)"));
+        core->player->info->file = "C:\\Music\\a6_leg96.flac";
+        StartTrack(core, 96000);
+        CHECK(WaitUntil([&] { return logHas("AIMP: 44.1 kHz -> 96 kHz without restart"); }, 8000));
+        CHECK(aimpRate() == "96000");
+        // Disabled rate dropdown (e.g. AIMP fell back to shared mode): clean log, does not poison liveFailures_
+        g_opts.disableList = true;
+        core->player->info->file = "C:\\Music\\a6_dis.flac";
+        StartTrack(core, 48000);
+        CHECK(WaitUntil([&] { return logHas("the rate list is disabled (shared mode)"); }, 8000));
+        CHECK(aimpRate() == "96000");
+        g_opts.disableList = false;
+        // Apply retry under load: first Space press ignored -> automatically retried after ~450 ms and succeeds
+        int appBefore = g_opts.applied;
+        g_opts.ignoreApply = 1;
+        core->player->info->file = "C:\\Music\\a6_retry.flac";
+        StartTrack(core, 48000);
+        CHECK(WaitUntil([&] { return logHas("AIMP: 96 kHz -> 48 kHz without restart"); }, 8000));
+        CHECK(aimpRate() == "48000" && g_opts.applied >= appBefore + 2);
+        CHECK(Succeeded(plugin->Finalize()));
+        plugin->Release();
+        // restore AIMP 5 state for the legacy-restart test below
+        IniSet("LegacyDirectRate", "0");
+        IniSet("MaxRate", "0");
+        IniSet("Mode", "2");
+        core->ver->version = 5400;
+        core->ver->build = 2731;
+        core->config->v["AIMPSoundOut\\DeviceFreq"] = "48000";
         core->player->output = out0;
         g_opts.rates = MockOptions().rates;
     }

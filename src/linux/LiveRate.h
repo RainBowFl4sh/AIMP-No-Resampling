@@ -29,10 +29,14 @@ namespace lnx {
 
 class LiveRate {
 public:
+    // Sentinel for AIMP 6.00 RC 2+ "Auto *" entry (DeviceFreq = 0); matches kAimpAutoRate in AimpOutput.h
+    static constexpr uint32_t kAutoRate = 1;
+
     struct Result {
         bool ok = false, busy = false, open = false;  // open: the user has AIMP's preferences open right now
+        bool hasAuto = false;                         // true if AIMP's dropdown offered "Auto *"
         uint32_t got = 0;
-        std::vector<uint32_t> list;  // AIMP's rate list for the device
+        std::vector<uint32_t> list;  // AIMP's fixed Hz rates for the device (excluding "Auto *")
         tstring why;
         int64_t ms = 0;
         int64_t msPage = 0, msConfirmed = 0;
@@ -116,6 +120,27 @@ public:
             }
         }
         return digits >= 4 && v >= 4000 && v <= 1536000 ? v : 0;
+    }
+
+    // Recognizes AIMP 6.00 RC 2+ "Auto *" (and localized variants without a Hz number)
+    static bool IsAutoEntry(const std::string& s) {
+        std::string low = Lower(Trim(s));
+        if (low.empty() || ParseRate(low) != 0) return false;
+        if (low.find("auto") != std::string::npos) return true;
+        if (low.find("\xD0\xB0\xD0\xB2\xD1\x82\xD0\xBE") != std::string::npos ||
+            low.find("\xD0\x90\xD0\xB2\xD1\x82\xD0\xBE") != std::string::npos) return true;  // "авто" / "Авто"
+        return low.find('*') != std::string::npos && low.size() <= 24;
+    }
+
+    // Parses a dropdown item: >= 4000 = Hz rate, kAutoRate (1) = "Auto *", 0 = unrecognized
+    static uint32_t ParseEntry(const std::string& s) {
+        if (uint32_t v = ParseRate(s)) return v;
+        return IsAutoEntry(s) ? kAutoRate : 0;
+    }
+
+    static std::string Label(uint32_t v) {
+        if (v == kAutoRate) return "Auto";
+        return v ? Khz(v) : std::string("?");
     }
 
 private:
@@ -223,11 +248,13 @@ private:
         return false;
     }
 
-    // The text the rate list shows: an AnsiString in the list's edit part (TACLEditSubClass), else in the list
+    // The text the rate list shows: an AnsiString in the list's edit part (TACLEditSubClass), else in the list.
+    // Returns >= 4000 for a numeric rate, kAutoRate (1) for "Auto *", or 0 if unreadable.
     static uint32_t Shown(void* list) {
         void* c = gtk::Control(list);
         if (!c) return 0;
         uint32_t fallback = 0;
+        bool editAuto = false, fallbackAuto = false;
         std::string s;
         for (size_t off = sizeof(void*); off < 4096; off += sizeof(void*)) {
             void* f = gtk::PtrAt(c, off);
@@ -235,13 +262,18 @@ private:
             std::string cls = gtk::FpcClass(f);
             if (cls.find("EditSubClass") != std::string::npos) {
                 for (size_t o2 = sizeof(void*); o2 < 2048; o2 += sizeof(void*))
-                    if (gtk::AnsiAt(gtk::PtrAt(f, o2), s))
+                    if (gtk::AnsiAt(gtk::PtrAt(f, o2), s)) {
                         if (uint32_t v = ParseRate(s)) return v;
+                        if (IsAutoEntry(s)) editAuto = true;
+                    }
             } else if (!fallback && cls.empty() && gtk::AnsiAt(f, s)) {
-                fallback = ParseRate(s);
+                if (uint32_t v = ParseRate(s)) fallback = v;
+                else if (IsAutoEntry(s)) fallbackAuto = true;
             }
         }
-        return fallback;
+        if (editAuto) return kAutoRate;
+        if (fallback) return fallback;
+        return fallbackAuto ? kAutoRate : 0;
     }
 
     void Step() {
@@ -301,32 +333,40 @@ private:
                 g.widget_grab_focus(list);
                 uint32_t cur = Shown(list);
                 if (!cur) { Finish(false, "the rate list cannot be read"); return; }
+                // AIMP 6.00 RC 2+ puts "Auto *" at index 0 for ALSA direct (hw: / CARD=) outputs: keep each
+                // entry's true dropdown index so selecting a fixed rate is not shifted by 1 and "Auto *" works too.
                 for (int i = 0; i < 40; i++) gtk::Key(list, gtk::kKeyUp);
-                std::vector<uint32_t> all;
+                struct Item { int idx; uint32_t val; };
+                std::vector<Item> items;
+                std::vector<uint32_t> rates;
+                bool hasAuto = false;
                 for (int i = 0; i < 40; i++) {
                     uint32_t v = Shown(list);
-                    if (!v || (!all.empty() && v == all.back())) break;
-                    all.push_back(v);
+                    if (!v || (!items.empty() && v == items.back().val)) break;
+                    items.push_back({i, v});
+                    if (v == kAutoRate) hasAuto = true;
+                    else rates.push_back(v);
                     gtk::Key(list, gtk::kKeyDown);
                 }
-                res_.list = all;
+                res_.list = rates;
+                res_.hasAuto = hasAuto;
                 target_ = 0;
                 int idx = -1;
                 for (uint32_t w : wanted_) {
-                    for (size_t i = 0; i < all.size(); i++)
-                        if (all[i] == w) { target_ = w; idx = (int)i; break; }
+                    for (auto& it : items)
+                        if (it.val == w) { target_ = w; idx = it.idx; break; }
                     if (target_) break;
                 }
                 if (!target_ || target_ == cur) {
                     res_.got = cur;
                     res_.ok = target_ != 0;
-                    if (!target_) res_.why = tstring("AIMP does not offer ") + Khz(wanted_.empty() ? 0 : wanted_[0]) + " for this device";
+                    if (!target_) res_.why = tstring("AIMP does not offer ") + Label(wanted_.empty() ? 0 : wanted_[0]) + " for this device";
                     Close();  // Cancel: the list's position does not matter
                     return;
                 }
                 for (int i = 0; i < 40; i++) gtk::Key(list, gtk::kKeyUp);
                 for (int i = 0; i < idx; i++) gtk::Key(list, gtk::kKeyDown);
-                if (Shown(list) != target_) { Finish(false, "could not select " + Khz(target_)); return; }
+                if (Shown(list) != target_) { Finish(false, "could not select " + Label(target_)); return; }
                 void* apply = gtk::Find(dlg_, "TACLButton", "btnApply");
                 if (!apply) { Finish(false, "Apply button not found"); return; }
                 list_ = list;
@@ -355,7 +395,7 @@ private:
                     res_.msConfirmed = NowMs() - t0_;
                     res_.got = now;
                     res_.ok = now == target_;
-                    if (!res_.ok) res_.why = "AIMP still reports " + (now ? Khz(now) : tstring("?")) + " after Apply" +
+                    if (!res_.ok) res_.why = "AIMP still reports " + Label(now) + " after Apply" +
                                                 (presses_ > 1 ? " (pressed " + std::to_string(presses_) + " times)" : std::string());
                     res_.ms = res_.msConfirmed;
                     Done d = std::move(done_);

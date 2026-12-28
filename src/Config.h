@@ -60,6 +60,10 @@ struct Config {
     // so the old "RestartAimp" of 2.7 does not switch it on)
     bool legacyRestart = false;
     bool seamlessRestart = true;    // legacy: show a still image of AIMP while it restarts
+    // 2.9.1: on AIMP 6.00 RC 2+ (WASAPI exclusive, direct ASIO, ALSA direct), bypass AIMP's native "Auto *"
+    // and let the plugin switch AIMP's fixed rate directly instead (keeps gapless playback & crossfade on
+    // matching rates, like pre-2.9.1)
+    bool legacyDirectRate = false;
 
     // Bit-perfect mode (Output tab): switches off everything in AIMP that changes the signal and
     // restores it when switched off again (see BitPerfect.h)
@@ -121,6 +125,7 @@ struct Config {
         matchBitDepth = i.Bool(s, AR_T("MatchBitDepth"), matchBitDepth);
         legacyRestart = i.Bool(s, AR_T("LegacyRestart"), legacyRestart);
         seamlessRestart = i.Bool(s, AR_T("SeamlessRestart"), seamlessRestart);
+        legacyDirectRate = i.Bool(s, AR_T("LegacyDirectRate"), legacyDirectRate);
         bitPerfect = i.Bool(s, AR_T("BitPerfect"), bitPerfect);
         bpVolume100 = i.Bool(s, AR_T("BitPerfectVolume100"), bpVolume100);
         bpNoGapless = i.Bool(s, AR_T("BitPerfectNoGapless"), bpNoGapless);
@@ -157,6 +162,7 @@ struct Config {
         i.SetBool(s, AR_T("LegacyRestart"), legacyRestart);
         i.Remove(s, AR_T("RestartAimp"));  // 2.7's experimental option, replaced by the method without restart
         i.SetBool(s, AR_T("SeamlessRestart"), seamlessRestart);
+        i.SetBool(s, AR_T("LegacyDirectRate"), legacyDirectRate);
         i.SetBool(s, AR_T("BitPerfect"), bitPerfect);
         i.SetBool(s, AR_T("BitPerfectVolume100"), bpVolume100);
         i.SetBool(s, AR_T("BitPerfectNoGapless"), bpNoGapless);

@@ -199,13 +199,16 @@ public:
     // Devices on the hardware outputs: index 0 = A1, 1 = A2, ... (only outputs with a device)
     std::vector<std::pair<int, std::wstring>> BusDevices(bool allBuses) {
         std::vector<std::pair<int, std::wstring>> r;
+        std::lock_guard<std::recursive_mutex> g(m_);
         long t = Type();
         int count = allBuses ? HardwareBusCount(t) : (t ? 1 : 0);
+        if (count <= 0) return r;
+        Refresh();
         for (int i = 0; i < count; i++) {
             char key[64];
             snprintf(key, sizeof(key), "Bus[%d].device.name", i);
-            std::wstring n = GetString(key);
-            if (!n.empty()) r.push_back({i, n});
+            unsigned short out[512] = {};
+            if (getStrW_(key, out) == 0 && out[0]) r.push_back({i, std::wstring((const wchar_t*)out)});
         }
         return r;
     }

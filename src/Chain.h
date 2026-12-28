@@ -36,6 +36,7 @@ struct ChainInput {
     OutputMode mode = OutputMode::Shared;  // resolved output type
     tstring aimpOutput;
     uint32_t aimpRate = 0;                 // AIMP's own fixed rate (AIMPSoundOut\DeviceFreq), 0 = unknown
+    bool aimpAuto = false;                 // AIMP 6.00 RC 2+ "Auto *" sample rate (DeviceFreq = 0)
     std::vector<const char*> changes;      // AIMP features that change the signal (translation keys)
     double eqMaxDb = 0;                    // equalizer: largest band gain (dB, absolute)
     int volume = -1;                       // AIMP's volume in %, -1 = unknown
@@ -187,13 +188,16 @@ inline ChainView BuildChain(const ChainInput& in) {
 
     // --- AIMP: sound processing (DSP) and the rate it sends out
     bool shared = in.mode == OutputMode::Shared;
-    bool fixed = !shared;  // AIMP plays with its own fixed rate (exclusive, ASIO, DirectSound, Linux)
-    uint32_t out = !in.playing ? 0 : shared ? (in.winKnown ? in.winRate : in.deviceRate) : (in.aimpRate ? in.aimpRate : in.deviceRate);
+    bool fixed = !shared && !in.aimpAuto;  // AIMP plays with its own fixed rate (exclusive, ASIO, DirectSound, Linux)
+    uint32_t out = !in.playing ? 0
+                   : shared ? (in.winKnown ? in.winRate : in.deviceRate)
+                   : in.aimpAuto ? (in.aimpRate ? in.aimpRate : in.rate)
+                                 : (in.aimpRate ? in.aimpRate : in.deviceRate);
     // reasons for the result, in this order: AIMP's effects, its volume (resampling is listed first anyway)
     std::vector<tstring> aimpBad, aimpWarn;
     for (const char* c : in.changes) aimpBad.push_back(Tr(c));
     if (in.volume >= 0 && in.volume < 100) aimpBad.push_back(Trf("volume %1 %", {Num(in.volume)}));
-    if (in.crossfade) aimpWarn.push_back(Tr("crossfade at track changes"));
+    if (in.crossfade && !in.aimpAuto) aimpWarn.push_back(Tr("crossfade at track changes"));
     {
         std::vector<ChainRow> r;
         std::vector<tstring> eq, fx, level;
@@ -207,7 +211,9 @@ inline ChainView BuildChain(const ChainInput& in) {
         else r.push_back(row("Equalizer", in.eqMaxDb >= 0.05 ? Trf("on (bands up to %1)", {ChainDb(in.eqMaxDb)}) : Tr("on"), BAD));
         r.push_back(row("Sound effects", fx.empty() ? Tr("off") : JoinList(fx), fx.empty() ? OK : BAD));
         r.push_back(row("Volume levelling", level.empty() ? Tr("off") : JoinList(level), level.empty() ? OK : BAD));
-        if (in.crossfade)
+        if (in.crossfade && in.aimpAuto)
+            r.push_back(row("Crossfade", Tr("inactive in AIMP Auto mode"), INFO));
+        else if (in.crossfade)
             r.push_back(row("Crossfade", in.crossfadeMs > 0 ? Trf("%1 s at track changes", {Num((in.crossfadeMs + 500) / 1000)})
                                                            : Tr("at track changes"), WARN));
         else
@@ -228,7 +234,9 @@ inline ChainView BuildChain(const ChainInput& in) {
                 resample.push_back(AR_T("AIMP ") + why);
             }
         } else {
-            r.push_back(row("Resampling", out ? Trf("none (%1)", {Khz(out)}) : Tr("none")));
+            tstring noneVal = out ? (in.aimpAuto ? Trf("none (%1)", {Khz(out) + AR_T(", Auto")}) : Trf("none (%1)", {Khz(out)}))
+                                  : Tr("none");
+            r.push_back(row("Resampling", noneVal));
         }
         add(ChainIcon::Dsp, "AIMP sound processing", r, ChainWorst(r));
     }
@@ -256,7 +264,8 @@ inline ChainView BuildChain(const ChainInput& in) {
         if (!type.empty()) r.push_back(row("Type", type));
         if (out) {
             tstring how;
-            if (fixed && in.aimpRate) how = Tr("fixed in AIMP");
+            if (in.aimpAuto) how = AR_T("AIMP Auto");
+            else if (fixed && in.aimpRate) how = Tr("fixed in AIMP");
             else if (in.enabled && in.deviceRate == out) how = Tr("set by the plugin");
             r.push_back(row("Sample rate", Khz(out) + (how.empty() ? tstring() : AR_T(" (") + how + AR_T(")"))));
         }

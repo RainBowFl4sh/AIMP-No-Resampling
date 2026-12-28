@@ -281,6 +281,16 @@ Alte Methode (Legacy)
 Старый способ (legacy)
 Старий спосіб (legacy)
 
+Switch AIMP's rate directly instead of AIMP 6 Auto (keeps gapless)
+AIMPs Rate direkt umschalten statt AIMP-6-Auto (erhält Gapless)
+Переключать частоту напрямую вместо Auto в AIMP 6 (сохраняет gapless)
+Перемикати частоту напряму замість Auto в AIMP 6 (зберігає gapless)
+
+AIMP 6's native Auto mode turns off gapless playback and crossfade even between tracks with the same rate. Tick this to let the plugin switch AIMP's rate directly again (keeps gapless playback).
+AIMPs nativer Auto-Modus deaktiviert Gapless-Wiedergabe und Übergänge selbst bei gleicher Abtastrate. Anhaken, damit das Plugin AIMPs Rate wieder direkt umschaltet (erhält Gapless-Wiedergabe).
+Встроенный режим Auto в AIMP 6 отключает воспроизведение без пауз (gapless) и переходы даже при одинаковой частоте. Включите, чтобы плагин снова переключал частоту AIMP напрямую.
+Вбудований режим Auto в AIMP 6 вимикає відтворення без пауз (gapless) і переходи навіть за однакової частоти. Увімкніть, щоб плагін знову перемикав частоту AIMP напряму.
+
 Restart AIMP instead (method of earlier versions)
 Stattdessen AIMP neu starten (Methode früherer Versionen)
 Вместо этого перезапускать AIMP (как в прежних версиях)
@@ -1514,3 +1524,9 @@ Not involved: AIMP does not play into Pulsemeeter.
 Nicht beteiligt: AIMP spielt nicht in Pulsemeeter.
 Не участвует: AIMP не выводит звук в Pulsemeeter.
 Не бере участі: AIMP не виводить звук у Pulsemeeter.
+
+inactive in AIMP Auto mode
+inaktiv im AIMP-Auto-Modus
+неактивно в режиме AIMP Авто
+неактивно в режимі AIMP Авто
+

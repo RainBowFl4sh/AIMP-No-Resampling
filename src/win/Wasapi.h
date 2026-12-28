@@ -304,15 +304,18 @@ inline bool SetDeviceFormat(const std::wstring& id, WAVEFORMATEXTENSIBLE f, int6
         }
     }
     if (callMs) *callMs = NowMs() - callStart;
-    // Did it really change? (Windows sometimes reports success without changing anything)
+    // If both PolicyConfig interfaces rejected the call, Windows will not change the format - no 500 ms wait
+    if (FAILED(hr)) return false;
+    // Did it really change? (Windows sometimes reports success without changing anything; short initial polls)
+    static const int kPolls[] = {5, 5, 10, 10, 15, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 25};
     WAVEFORMATEXTENSIBLE check;
-    for (int i = 0; i < 20; i++) {
+    for (int wait : kPolls) {
         if (GetDeviceFormat(id, check) && check.Format.nSamplesPerSec == f.Format.nSamplesPerSec &&
             check.Format.wBitsPerSample == f.Format.wBitsPerSample && ValidBits(check) == ValidBits(f))
             return true;
-        SleepMs(25);
+        SleepMs(wait);
     }
-    if (SUCCEEDED(hr)) Log(L"  Windows accepted the call but did not change the format");
+    Log(L"  Windows accepted the call but did not change the format");
     return false;
 }
 
