@@ -2698,9 +2698,9 @@ int main(int argc, char** argv) {
         StartTrack(core, 96000);
         CHECK(WaitUntil([&] { return logHas("AIMP: 48 kHz -> 96 kHz without restart"); }, 8000));
         CHECK(aimpRate() == "96000" && g_opts.applied == 1 && g_opts.opened == 1 && g_opts.restarts == 0);
-        CHECK(g_opts.visible == 0 && !g_opts.form);  // never on screen, closed again
+        CHECK(WaitUntil([&] { return !g_opts.form; }, 2000) && g_opts.visible == 0);  // never on screen, closed again
         CHECK(g_opts.activated <= 1);  // at most for the moment of Apply (the focus test is the live phase in real AIMP)
-        CHECK(core->config->v["Options\\ActivePage"] == "17");
+        CHECK(WaitUntil([&] { return core->config->v["Options\\ActivePage"] == "17"; }, 2000));
         CHECK(core->shutdown->calls == 0 && core->player->stops == stops0);
         //     same rate again: nothing to do
         StartTrack(core, 96000);
@@ -2719,7 +2719,7 @@ int main(int argc, char** argv) {
         StartTrack(core, 96000);
         CHECK(WaitUntil([&] { return logHas("AIMP's rate stays at 88.2 kHz: AIMP's preferences opened on another page"); }, 8000));
         CHECK(aimpRate() == "88200" && g_opts.applied == 3 && g_opts.restarts == 0 && g_opts.visible == 0);
-        CHECK(core->config->v["Options\\ActivePage"] == "17");
+        CHECK(WaitUntil([&] { return core->config->v["Options\\ActivePage"] == "17"; }, 2000));
         //     the user has AIMP's preferences open: they are not touched until they are closed
         g_opts.keep = false;
         core->disp->Send(AIMP_MSG_CMD_OPTIONS, 0, nullptr);
